@@ -991,3 +991,50 @@ async def test_profile_request_does_not_retry_other_errors() -> None:
     with pytest.raises(RuntimeError, match="Target closed"):
         await source.fetch_creator_profile_payload("creator-1")
     assert BrokenPage.calls == 1
+
+
+async def test_wait_for_initial_works_does_not_drop_first_batch() -> None:
+    class SlowPage(FakePage):
+        def __init__(self):
+            super().__init__()
+            self.reads = 0
+
+        async def wait_for_timeout(self, milliseconds):
+            pass
+
+        async def evaluate(self, script, arguments=None):
+            if "__yingcangVisibleAccountIds" in script:
+                self.reads += 1
+                return [] if self.reads < 8 else ["9001", "9002"]
+            if "__yingcangScrollAccountPanel" in script:
+                return True
+            raise AssertionError("unexpected browser evaluation")
+
+    source = PlaywrightDouyinSource(FakeCoordinator())
+    source._page = SlowPage()
+    batches = [
+        batch async for batch in source._iter_visible_item_id_batches(
+            known_ids=None, full_scan=True, wait_for_initial=True,
+        )
+    ]
+    assert batches == [["9001", "9002"]]
+
+
+async def test_unrendered_work_list_is_not_a_successful_empty_scan() -> None:
+    class EmptyPage(FakePage):
+        async def wait_for_timeout(self, milliseconds):
+            pass
+
+        async def evaluate(self, script, arguments=None):
+            if "__yingcangVisibleAccountIds" in script:
+                return []
+            raise AssertionError("unexpected browser evaluation")
+
+    source = PlaywrightDouyinSource(FakeCoordinator())
+    source._page = EmptyPage()
+    with pytest.raises(ProviderChanged):
+        _ = [
+            batch async for batch in source._iter_visible_item_id_batches(
+                known_ids=None, full_scan=True, wait_for_initial=True,
+            )
+        ]

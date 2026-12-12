@@ -706,7 +706,8 @@ class PlaywrightDouyinSource:
             while True:
                 try:
                     async for batch in self._iter_visible_item_id_batches(
-                        known_ids=known_ids, full_scan=full_scan
+                        known_ids=known_ids, full_scan=full_scan,
+                        wait_for_initial=kind == "like",
                     ):
                         unique_batch = [item_id for item_id in batch if item_id not in seen_ids]
                         if not unique_batch:
@@ -1003,11 +1004,22 @@ class PlaywrightDouyinSource:
             wait_until="domcontentloaded",
             timeout=45_000,
         )
-        discovered_ids = await self._collect_visible_item_ids(
-            known_ids=known_ids, full_scan=full_scan
-        )
-        async for payload in self._detail_pages(discovered_ids):
-            yield payload
+        # Stream batches so downloads can begin before the full profile is scanned.
+        # Creator scans cannot use the account-wide known streak: pinned posts
+        # and previously liked works may otherwise hide older unseen posts.
+        total = 0
+        previous: dict | None = None
+        async for batch in self._iter_visible_item_id_batches(
+            known_ids=None, full_scan=True, wait_for_initial=True,
+        ):
+            payload = await self._fetch_aweme_details(batch)
+            total += len(batch)
+            if previous is not None:
+                yield {**previous, "has_more": True}
+            previous = {**payload, "cursor": str(total)}
+            logger.info("Creator discovery ids=%s batch=%s", total, len(batch))
+        if previous is not None:
+            yield {**previous, "has_more": False}
 
     async def _collect_visible_item_ids(
         self, *, known_ids: set[str] | None, full_scan: bool
@@ -1020,13 +1032,21 @@ class PlaywrightDouyinSource:
         return discovered_ids
 
     async def _iter_visible_item_id_batches(
-        self, *, known_ids: set[str] | None, full_scan: bool
+        self, *, known_ids: set[str] | None, full_scan: bool,
+        wait_for_initial: bool = False,
     ) -> AsyncIterator[list[str]]:
         discovered_set: set[str] = set()
         pending: list[str] = []
         stable_rounds = 0
+        initial_waits = 0
         for _ in range(1_000):
             visible_ids = await self._visible_account_item_ids()
+            if wait_for_initial and not discovered_set and not visible_ids:
+                if initial_waits >= 30:
+                    raise ProviderChanged("Work list did not render within 30 seconds")
+                initial_waits += 1
+                await self._page.wait_for_timeout(1000)
+                continue
             if not full_scan and known_ids:
                 visible_ids = self._trim_after_known_streak(visible_ids, known_ids)
             new_ids = [item_id for item_id in visible_ids if item_id not in discovered_set]
