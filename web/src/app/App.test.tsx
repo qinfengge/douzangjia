@@ -66,7 +66,7 @@ it("lands signed-in owners on a content-first home page", async () => {
   expect(await screen.findByText(/抖音账号 天鹰座 已连接/)).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "最近收藏" })).toBeInTheDocument();
   const nav = screen.getByRole("navigation", { name: "主导航" });
-  expect(nav).toHaveTextContent("首页作品博主消失的博主下载设置");
+  expect(nav).toHaveTextContent("首页作品博主订阅消失的博主下载设置");
 });
 
 it("re-scans from settings and can return without logging in", async () => {

@@ -82,7 +82,7 @@ class ArchiveProgressService:
         )
         # Batches that ended because of these failures are running again.
         rows = await self.db.fetchall(
-            "SELECT id FROM archive_batches WHERE status='failed' OR "
+            "SELECT id FROM archive_batches WHERE (status='failed' AND error_code IS NULL) OR "
             "(status='completed' AND failed_count > 0)"
         )
         for row in rows:

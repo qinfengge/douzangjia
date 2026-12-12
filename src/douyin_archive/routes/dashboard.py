@@ -1,61 +1,25 @@
 from __future__ import annotations
 
 import os
-import resource
-import sys
 import time
-from pathlib import Path
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import StreamingResponse
 
 from ..dashboard_events import dashboard_event_stream
 from ..dashboard_service import DashboardService
+from ..telemetry import process_memory_bytes as _proc_memory_bytes
+from ..telemetry import system_memory as _system_memory
 from .home import library_counts_for_state
 
 router = APIRouter(prefix="/api")
-
-
-def _proc_memory_bytes() -> int:
-    status = Path("/proc/self/status")
-    if status.is_file():
-        try:
-            for line in status.read_text(encoding="utf-8").splitlines():
-                if line.startswith("VmRSS:"):
-                    return int(line.split()[1]) * 1024
-        except (OSError, ValueError, IndexError):
-            pass
-    maximum = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-    return maximum if sys.platform == "darwin" else maximum * 1024
-
-
-def _system_memory() -> tuple[int, int]:
-    meminfo = Path("/proc/meminfo")
-    if meminfo.is_file():
-        values: dict[str, int] = {}
-        try:
-            for line in meminfo.read_text(encoding="utf-8").splitlines():
-                key, raw = line.split(":", 1)
-                values[key] = int(raw.strip().split()[0]) * 1024
-        except (OSError, ValueError, IndexError):
-            values = {}
-        total = values.get("MemTotal", 0)
-        available = values.get("MemAvailable", values.get("MemFree", 0))
-        return total, max(total - available, 0)
-    try:
-        page_size = int(os.sysconf("SC_PAGE_SIZE"))
-        total = int(os.sysconf("SC_PHYS_PAGES")) * page_size
-        available = int(os.sysconf("SC_AVPHYS_PAGES")) * page_size
-        return total, max(total - available, 0)
-    except (OSError, ValueError):
-        return 0, 0
 
 
 def _system_snapshot() -> dict[str, object]:
     cpu_count = os.cpu_count() or 1
     try:
         load_1, load_5, load_15 = os.getloadavg()
-    except OSError:
+    except (OSError, AttributeError):
         load_1 = load_5 = load_15 = 0.0
     memory_total, memory_used = _system_memory()
     return {

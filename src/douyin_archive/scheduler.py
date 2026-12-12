@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -29,6 +30,20 @@ def in_quiet_hours(settings: Settings, now: datetime | None = None) -> bool:
     return current >= start or current < end
 
 
+# Only scheduler-owned tasks (including their child tasks) inherit this guard.
+_automatic: ContextVar[Settings | None] = ContextVar("automatic_sync", default=None)
+
+
+class QuietPause(Exception):
+    """End discovery at a page boundary without reconciling a partial list."""
+
+
+def check_window() -> None:
+    settings = _automatic.get()
+    if settings and in_quiet_hours(settings):
+        raise QuietPause
+
+
 def daytime_job(
     settings: Settings, job: Callable[[], Awaitable[Any]], job_id: str
 ) -> Callable[[], Awaitable[Any]]:
@@ -36,7 +51,13 @@ def daytime_job(
         if in_quiet_hours(settings):
             logger.debug("Quiet hours: skipping %s", job_id)
             return None
-        return await job()
+        token = _automatic.set(settings)
+        try:
+            return await job()
+        except QuietPause:
+            logger.info("Quiet hours: pausing %s", job_id)
+        finally:
+            _automatic.reset(token)
 
     return run
 
@@ -70,14 +91,16 @@ def configure_scheduler(
     scheduler.add_job(
         daytime_job(settings, sync_service.run_creator_subscriptions, "creator-subscriptions"),
         "interval",
-        seconds=interval,
+        seconds=min(interval, 300),
         id="creator-subscriptions",
         max_instances=1,
         coalesce=True,
         replace_existing=True,
     )
     scheduler.add_job(
-        daytime_job(settings, sync_service.run_creator_identity_backfill, "creator-identity-backfill"),
+        daytime_job(
+            settings, sync_service.run_creator_identity_backfill, "creator-identity-backfill"
+        ),
         "interval",
         seconds=120,
         id="creator-identity-backfill",
@@ -131,4 +154,8 @@ SYNC_JOB_IDS = ("incremental-sync", "creator-subscriptions")
 
 def reschedule_sync(scheduler: Any, seconds: int) -> None:
     for job_id in SYNC_JOB_IDS:
-        scheduler.reschedule_job(job_id, trigger="interval", seconds=seconds)
+        scheduler.reschedule_job(
+            job_id,
+            trigger="interval",
+            seconds=min(seconds, 300) if job_id == "creator-subscriptions" else seconds,
+        )

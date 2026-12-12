@@ -10,6 +10,7 @@ export type FeedState = {
   hasMore: boolean;
   loadMore: () => Promise<void>;
   retry: () => void;
+  reload: () => void;
   updateItem: (awemeId: string, patch: Partial<FeedItem>) => void;
 };
 
@@ -90,5 +91,5 @@ export function useFeed(query: FeedQuery | null): FeedState {
     else setAttempt((value) => value + 1);
   }, [items.length, loadMore]);
 
-  return { items, loading, loadingMore, error, hasMore: cursor !== null, loadMore, retry, updateItem };
+  return { items, loading, loadingMore, error, hasMore: cursor !== null, loadMore, retry, updateItem, reload: () => setAttempt((value) => value + 1) };
 }

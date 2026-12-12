@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import logging
 import re
+import time
 from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import suppress
@@ -13,6 +14,8 @@ from urllib.parse import urlsplit
 from ..browser_coordinator import BrowserCoordinator, CoordinatorPageLease
 from ..library_models import CreatorRecord
 from ..remote_availability import evidence_for_probe_response
+from ..scheduler import check_window
+from ..sync_log import metrics
 from .base import (
     UNAVAILABLE_KEY,
     ProviderChanged,
@@ -160,6 +163,10 @@ class DouyinProvider:
     def __init__(self, source: RawPageSource, *, known_ids: set[str]) -> None:
         self.source = source
         self.known_ids = known_ids
+        self.source_ids: dict[tuple[str, str], set[str]] = {}
+
+    def _known(self, kind: str, remote_id: str) -> set[str]:
+        return self.source_ids.get((kind, remote_id), self.known_ids)
 
     async def list_collections(self) -> list[RemoteCollection]:
         return normalize_collections(await self.source.fetch_collections())
@@ -168,7 +175,8 @@ class DouyinProvider:
         self, remote_id: str, *, full_scan: bool
     ) -> AsyncIterator[RemotePage]:
         async for page in self._normalized_pages(
-            self.source.iter_raw_pages(remote_id), full_scan=full_scan
+            self.source.iter_raw_pages(remote_id), full_scan=full_scan,
+            known=self._known("favorite_collection", remote_id)
         ):
             yield page
 
@@ -180,10 +188,10 @@ class DouyinProvider:
     async def iter_account_pages(self, kind: str, *, full_scan: bool) -> AsyncIterator[RemotePage]:
         iterator = self.source.iter_account_raw_pages(
             kind,
-            known_ids=self.known_ids,
+            known_ids=self._known(kind, "self"),
             full_scan=full_scan,
         )
-        async for page in self._normalized_pages(iterator, full_scan=full_scan):
+        async for page in self._normalized_pages(iterator, full_scan=full_scan, known=self._known(kind, "self")):
             yield page
 
     def supported_account_entity_sources(self) -> tuple[str, ...]:
@@ -249,16 +257,18 @@ class DouyinProvider:
             yield page
 
     async def _normalized_pages(
-        self, raw_pages: AsyncIterator[dict], *, full_scan: bool
+        self, raw_pages: AsyncIterator[dict], *, full_scan: bool, known: set[str] | None = None
     ) -> AsyncIterator[RemotePage]:
+        known = self.known_ids if known is None else known
         consecutive_known = 0
         seen_cursors: set[str] = set()
         async for raw_page in raw_pages:
+            started = time.monotonic()
             page = normalize_page(raw_page)
             selected = []
             stop = False
             for item in page.items:
-                if not full_scan and item.remote_id in self.known_ids:
+                if not full_scan and item.remote_id in known:
                     consecutive_known += 1
                     if consecutive_known >= 30:
                         stop = True
@@ -268,6 +278,9 @@ class DouyinProvider:
                     selected.append(item)
             if selected:
                 yield RemotePage(tuple(selected), page.next_cursor, page.has_more)
+            metrics.info("Discovery page received=%d selected=%d processed_ms=%d",
+                        len(page.items), len(selected), (time.monotonic() - started) * 1000)
+            check_window()
             if stop or not page.has_more:
                 return
             if page.next_cursor is not None:
@@ -357,6 +370,10 @@ class PlaywrightDouyinSource:
         self._page: Any = None
         self._responses: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
         self._captured_item_payloads: dict[str, dict[str, Any]] = {}
+        self._discovery_path = ""
+        self._discovery_creator: str | None = None
+        self._response_ids: dict[str, None] = {}
+        self._more: bool | None = None
         self._collection_names: dict[str, str] = {}
         self._observed_paths: deque[str] = deque(maxlen=32)
         self._direct_collections = False
@@ -559,6 +576,12 @@ class PlaywrightDouyinSource:
             reason=str(result.get("reason") or ""),
         )
 
+    def _begin_discovery(self, path: str = "", creator_id: str | None = None) -> None:
+        self._response_ids = {}
+        self._discovery_path = path
+        self._discovery_creator = creator_id
+        self._more = None
+
     async def _recycle_page(self) -> None:
         page = self._page
         lease = self._lease
@@ -569,6 +592,7 @@ class PlaywrightDouyinSource:
         if lease is not None:
             await lease.release()
         self._responses = asyncio.Queue()
+        self._begin_discovery()
         self._captured_item_payloads.clear()
         self._observed_paths.clear()
 
@@ -770,6 +794,8 @@ class PlaywrightDouyinSource:
             raise RateLimited(f"Douyin kept answering {url} with an error page") from error
 
     async def _open_account_source(self, kind: str, target_url: str) -> None:
+        if kind == "like":
+            self._begin_discovery("/aweme/v1/web/aweme/favorite")
         await self._goto(
             target_url,
             wait_until="domcontentloaded",
@@ -975,6 +1001,7 @@ class PlaywrightDouyinSource:
         yielded: set[str] = set()
         stable_rounds = 0
         for _ in range(max_scrolls):
+            check_window()
             await self._page.wait_for_timeout(1_500)
             fresh = [
                 record
@@ -999,27 +1026,26 @@ class PlaywrightDouyinSource:
         full_scan: bool = True,
     ) -> AsyncIterator[dict]:
         await self.open()
+        self._begin_discovery("/aweme/v1/web/aweme/post", creator_id)
+        if hasattr(self._page, "route"):
+            await self._enable_lightweight_mode()
         await self._goto(
             f"https://www.douyin.com/user/{creator_id}",
             wait_until="domcontentloaded",
             timeout=45_000,
         )
         # Stream batches so downloads can begin before the full profile is scanned.
-        # Creator scans cannot use the account-wide known streak: pinned posts
-        # and previously liked works may otherwise hide older unseen posts.
+        # The normalized iterator applies the creator-specific cutoff after deduplication.
         total = 0
-        previous: dict | None = None
         async for batch in self._iter_visible_item_id_batches(
             known_ids=None, full_scan=True, wait_for_initial=True,
         ):
             payload = await self._fetch_aweme_details(batch)
             total += len(batch)
-            if previous is not None:
-                yield {**previous, "has_more": True}
-            previous = {**payload, "cursor": str(total)}
-            logger.info("Creator discovery ids=%s batch=%s", total, len(batch))
-        if previous is not None:
-            yield {**previous, "has_more": False}
+            metrics.info("Creator discovery ids=%s batch=%s", total, len(batch))
+            # Iterator exhaustion terminates the scan. Do not fetch the next
+            # page before handing off this one (the caller may stop early).
+            yield {**payload, "cursor": str(total), "has_more": True}
 
     async def _collect_visible_item_ids(
         self, *, known_ids: set[str] | None, full_scan: bool
@@ -1040,16 +1066,37 @@ class PlaywrightDouyinSource:
         stable_rounds = 0
         initial_waits = 0
         for _ in range(1_000):
-            visible_ids = await self._visible_account_item_ids()
+            check_window()
+            # Only IDs from the selected tab's endpoint count. Other responses
+            # (e.g. recommendations) may cache details but cannot add works.
+            visible_ids = list(self._response_ids)
+            self._response_ids.clear()
+            if not visible_ids:
+                if self._more is False:
+                    break
+                # Once the selected endpoint is producing pages, avoid
+                # scanning the entire growing DOM on every scroll tick.
+                if self._more is None or stable_rounds >= 3:
+                    visible_ids = await self._visible_account_item_ids()
+                    # A final response can arrive while evaluating the DOM.
+                    if self._response_ids:
+                        visible_ids = list(self._response_ids)
+                        self._response_ids.clear()
             if wait_for_initial and not discovered_set and not visible_ids:
                 if initial_waits >= 30:
                     raise ProviderChanged("Work list did not render within 30 seconds")
                 initial_waits += 1
                 await self._page.wait_for_timeout(1000)
                 continue
+            new_ids = list(dict.fromkeys(key for key in visible_ids if key not in discovered_set))
             if not full_scan and known_ids:
-                visible_ids = self._trim_after_known_streak(visible_ids, known_ids)
-            new_ids = [item_id for item_id in visible_ids if item_id not in discovered_set]
+                prefix = self._trim_after_known_streak(new_ids, known_ids)
+                if len(prefix) < len(new_ids):
+                    pending.extend(prefix)
+                    while pending:
+                        yield pending[:20]
+                        del pending[:20]
+                    return
             if new_ids:
                 discovered_set.update(new_ids)
                 pending.extend(new_ids)
@@ -1059,10 +1106,22 @@ class PlaywrightDouyinSource:
             while len(pending) >= 20:
                 yield pending[:20]
                 del pending[:20]
-            if stable_rounds >= 3:
+            if stable_rounds >= (10 if self._more else 3):
+                if self._more:
+                    raise ProviderChanged("Work list stopped before its last page")
+                break
+            if self._more is False:
                 break
             await self._scroll_account_panel()
-            await self._page.wait_for_timeout(750)
+            if self._more is not None:
+                for _ in range(5):
+                    if self._response_ids or self._more is False:
+                        break
+                    await self._page.wait_for_timeout(150)
+            else:
+                await self._page.wait_for_timeout(750)
+        else:
+            raise ProviderChanged("Work list exceeded the scan limit")
         if pending:
             yield pending
 
@@ -1169,9 +1228,19 @@ class PlaywrightDouyinSource:
         )
 
     async def _fetch_aweme_details(self, item_ids: list[str]) -> dict:
+        check_window()
+        if self._discovery_path:
+            for key in item_ids:
+                cached = self._captured_item_payloads.get(key)
+                if cached:
+                    items = normalize_page({"aweme_list": [cached]}).items
+                    if not items or not items[0].assets or not items[0].creator_id:
+                        self._captured_item_payloads.pop(key, None)
         missing_ids = [
             item_id for item_id in item_ids if item_id not in self._captured_item_payloads
         ]
+        metrics.info("endpoint=%s batch=%d cached=%d detail=%d",
+                    self._discovery_path or "dom", len(item_ids), len(item_ids) - len(missing_ids), len(missing_ids))
         if not missing_ids:
             return {
                 "status_code": 0,
@@ -1436,11 +1505,33 @@ class PlaywrightDouyinSource:
             return
         # Playwright can lose a response body when the official page navigates
         # while the asynchronous callback is still reading it. The response
-        # observer is diagnostic/fallback-only and must never fail the sync.
+        # observer can fall back to DOM discovery if the body was lost.
+        scope = self._response_ids
         with suppress(Exception):
             payload = await response.json()
+            if scope is not self._response_ids:
+                return
             if isinstance(payload, dict):
+                host = parsed.hostname or ""
+                if not (host == "douyin.com" or host.endswith(".douyin.com")):
+                    return
                 self._remember_item_records(payload)
+                if self._discovery_path and parsed.path.rstrip("/") == self._discovery_path:
+                    data = payload.get("data") or payload
+                    if isinstance(data, dict) and isinstance(data.get("aweme_list"), list):
+                        for record in data["aweme_list"]:
+                            if not isinstance(record, dict):
+                                continue
+                            author = record.get("author") or {}
+                            uid = author.get("sec_uid") or author.get("secUid")
+                            if self._discovery_creator and uid and uid != self._discovery_creator:
+                                continue
+                            key = str(record.get("aweme_id") or record.get("aweme_id_str") or "")
+                            if key.isdigit():
+                                scope[key] = None
+                        if "has_more" in data and (scope or self._more is not None):
+                            self._more = data["has_more"] in (1, True, "1")
+                    return
                 if any(marker in url for marker in self.COLLECTION_PATH_MARKERS):
                     logger.warning("Douyin collection response shape=%s", _payload_shape(payload))
                 if tracked_response:

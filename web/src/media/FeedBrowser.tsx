@@ -186,7 +186,7 @@ export function FeedBrowser({
         />
       )}
 
-      {selected ? <SelectionBar items={feed.items} selected={selected} onSelectAll={selectAll} onClear={clearSelection} onItemsPatched={patchMany} /> : null}
+      {selected ? <SelectionBar onRemoved={feed.reload} items={feed.items} selected={selected} onSelectAll={selectAll} onClear={clearSelection} onItemsPatched={patchMany} /> : null}
 
       {playing !== null ? (
         <Player

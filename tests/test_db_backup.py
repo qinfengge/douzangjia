@@ -1,5 +1,6 @@
 import asyncio
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from douyin_archive.db_backup import BACKUP_EVERY_SECONDS, DatabaseBackups
@@ -26,7 +27,7 @@ def test_daily_backup_is_checked_and_only_the_last_week_is_kept(tmp_path: Path) 
     async def scenario() -> None:
         first = await backups.run_tick()
         assert first is not None
-        with sqlite3.connect(first) as copy:
+        with closing(sqlite3.connect(first)) as copy:
             assert copy.execute("SELECT body FROM notes").fetchone()[0] == "album and tags live here"
         # Within a day nothing new is made.
         assert await backups.run_tick() is None

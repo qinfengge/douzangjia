@@ -130,7 +130,7 @@ async def library_feed(
         )
 
     parameters: list[object] = []
-    conditions: list[str] = []
+    conditions: list[str] = ["i.remote_id NOT IN (SELECT item_id FROM local_removals)"]
     if source_id:
         from_clause = "items i JOIN source_items si ON si.item_id=i.remote_id"
         sort_expression = "COALESCE(si.remote_order, '')"

@@ -10,7 +10,8 @@ def library_item_sql(alias: str = "i") -> str:
     """SQL predicate: the item belongs to the user's library, not a passing feed."""
     transient = ", ".join(f"'{kind}'" for kind in TRANSIENT_SOURCE_KINDS)
     return (
-        "("
+        f"({alias}.remote_id NOT IN (SELECT item_id FROM local_removals) AND ("
+        f"EXISTS (SELECT 1 FROM creator_works cw WHERE cw.item_id={alias}.remote_id) OR "
         f"EXISTS (SELECT 1 FROM source_items lsi JOIN library_sources lls ON lls.id=lsi.source_id "
         f"WHERE lsi.item_id={alias}.remote_id AND lls.kind NOT IN ({transient})) "
         f"OR EXISTS (SELECT 1 FROM media_files lmf WHERE lmf.item_id={alias}.remote_id "
@@ -19,7 +20,7 @@ def library_item_sql(alias: str = "i") -> str:
         f"OR EXISTS (SELECT 1 FROM album_items lai WHERE lai.item_id={alias}.remote_id) "
         f"OR EXISTS (SELECT 1 FROM download_jobs ldj WHERE ldj.kind='download' "
         f"AND ldj.remote_id={alias}.remote_id)"
-        ")"
+        "))"
     )
 
 
@@ -36,5 +37,6 @@ def library_item_ids_sql() -> str:
         "UNION SELECT item_id FROM media_files WHERE status='ready' "
         "UNION SELECT item_id FROM item_stars "
         "UNION SELECT item_id FROM album_items "
-        "UNION SELECT remote_id FROM download_jobs WHERE kind='download'"
+        "UNION SELECT remote_id FROM download_jobs WHERE kind='download' "
+        "UNION SELECT item_id FROM creator_works EXCEPT SELECT item_id FROM local_removals"
     )

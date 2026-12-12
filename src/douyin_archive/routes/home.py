@@ -212,11 +212,11 @@ async def home(request: Request) -> dict[str, Any]:
     counts = await library_counts(request)
     local = await database.fetchone(
         "SELECT COUNT(DISTINCT item_id) AS items, COALESCE(SUM(byte_size), 0) AS bytes "
-        "FROM media_files WHERE status='ready'"
+        "FROM media_files WHERE status='ready' AND item_id NOT IN (SELECT item_id FROM local_removals)"
     )
-    stars = await database.fetchone("SELECT COUNT(*) AS total FROM item_stars")
+    stars = await database.fetchone("SELECT COUNT(*) AS total FROM item_stars WHERE item_id NOT IN (SELECT item_id FROM local_removals)")
     gone = await database.fetchone(
-        "SELECT COUNT(*) AS total FROM remote_checks WHERE status IN ('deleted', 'private')"
+        "SELECT COUNT(*) AS total FROM remote_checks WHERE item_id NOT IN (SELECT item_id FROM local_removals) AND status IN ('deleted', 'private')"
     )
     checked = await database.fetchone(
         "SELECT COUNT(*) AS total FROM remote_checks WHERE checked_at IS NOT NULL"
@@ -226,7 +226,7 @@ async def home(request: Request) -> dict[str, Any]:
     )
     vanished_rows = await database.fetchall(
         "SELECT c.remote_id, c.archive_status, c.archive_status_since, "
-        "(SELECT COUNT(*) FROM items i WHERE i.creator_id=c.remote_id) AS items "
+        "(SELECT COUNT(*) FROM items i WHERE i.creator_id=c.remote_id AND i.remote_id NOT IN (SELECT item_id FROM local_removals)) AS items "
         "FROM creators c WHERE c.archive_status<>'active' "
         "ORDER BY COALESCE(c.archive_status_since, 0) DESC, c.remote_id DESC LIMIT ?",
         (HOME_SHELF_SIZE,),
@@ -253,26 +253,26 @@ async def home(request: Request) -> dict[str, Any]:
     )
     gone_rows = await database.fetchall(
         "SELECT i.* FROM items i JOIN remote_checks rc ON rc.item_id=i.remote_id "
-        "WHERE rc.status IN ('deleted', 'private') ORDER BY rc.checked_at DESC, i.remote_id DESC LIMIT ?",
+        "WHERE i.remote_id NOT IN (SELECT item_id FROM local_removals) AND rc.status IN ('deleted', 'private') ORDER BY rc.checked_at DESC, i.remote_id DESC LIMIT ?",
         (HOME_SHELF_SIZE,),
     )
     starred_rows = await database.fetchall(
         "SELECT i.* FROM items i JOIN item_stars s ON s.item_id=i.remote_id "
-        "ORDER BY s.starred_at DESC, i.remote_id DESC LIMIT ?",
+        "WHERE i.remote_id NOT IN (SELECT item_id FROM local_removals) ORDER BY s.starred_at DESC, i.remote_id DESC LIMIT ?",
         (HOME_SHELF_SIZE,),
     )
     # Long videos left part-way (item_playback only keeps resumable positions), latest first.
     watching_rows = await database.fetchall(
         "SELECT i.*, p.position_ms AS playback_position_ms, p.duration_ms AS playback_duration_ms "
         "FROM item_playback p JOIN items i ON i.remote_id=p.item_id "
-        "ORDER BY p.updated_at DESC, i.remote_id DESC LIMIT ?",
+        "WHERE i.remote_id NOT IN (SELECT item_id FROM local_removals) ORDER BY p.updated_at DESC, i.remote_id DESC LIMIT ?",
         (HOME_SHELF_SIZE,),
     )
     placeholders = ",".join("?" for _ in SHELF_SOURCE_KINDS)
     source_rows = await database.fetchall(
         "SELECT ls.id, ls.kind, ls.name, COUNT(si.item_id) AS item_count, "
         "MAX(si.last_seen_at) AS last_seen_at "
-        "FROM library_sources ls LEFT JOIN source_items si ON si.source_id=ls.id "
+        "FROM library_sources ls LEFT JOIN source_items si ON si.source_id=ls.id AND si.item_id NOT IN (SELECT item_id FROM local_removals) "
         f"WHERE ls.kind IN ({placeholders}) GROUP BY ls.id "
         "HAVING item_count > 0 ORDER BY ls.kind='favorite_collection' DESC, item_count DESC",
         SHELF_SOURCE_KINDS,
@@ -284,7 +284,7 @@ async def home(request: Request) -> dict[str, Any]:
             "WHERE mf.item_id=i.remote_id AND mf.status='ready' "
             "ORDER BY mf.asset_index LIMIT 1) AS media_id "
             "FROM source_items si JOIN items i ON i.remote_id=si.item_id "
-            "WHERE si.source_id=? "
+            "WHERE si.source_id=? AND si.item_id NOT IN (SELECT item_id FROM local_removals) "
             "ORDER BY media_id IS NULL, COALESCE(si.remote_order, '') DESC LIMIT 4",
             (source["id"],),
         )

@@ -312,7 +312,7 @@ async def feed(
         return _invalid_feed_request("INVALID_SORT", "按相册顺序排序需要指定相册")
 
     joins: list[str] = []
-    conditions: list[str] = []
+    conditions: list[str] = ["i.remote_id NOT IN (SELECT item_id FROM local_removals)"]
     parameters: list[object] = []
     if source_id:
         joins.append("JOIN source_items si ON si.item_id=i.remote_id AND si.source_id=?")
@@ -425,7 +425,9 @@ async def feed(
 @router.get("/items/{remote_id}/cover")
 async def item_cover(remote_id: str, request: Request):
     store = cover_store_for(request)
-    if not store.has(remote_id):
+    if not store.has(remote_id) or await request.app.state.database.fetchone(
+        "SELECT 1 FROM local_removals WHERE item_id=?", (remote_id,)
+    ):
         return JSONResponse(status_code=404, content={"code": "COVER_UNAVAILABLE", "message": "封面没有存下来"})
     return FileResponse(
         store.path_for(remote_id), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=2592000"}
@@ -435,7 +437,7 @@ async def item_cover(remote_id: str, request: Request):
 @router.get("/items/{remote_id}")
 async def item_detail(remote_id: str, request: Request):
     row = await request.app.state.database.fetchone(
-        "SELECT * FROM items WHERE remote_id=?", (remote_id,)
+        "SELECT * FROM items WHERE remote_id=? AND remote_id NOT IN (SELECT item_id FROM local_removals)", (remote_id,)
     )
     if row is None:
         return JSONResponse(

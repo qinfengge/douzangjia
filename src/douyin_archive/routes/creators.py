@@ -91,6 +91,7 @@ def _select_sql(where: str) -> str:
         "cs.last_error_code AS subscription_error_code "
         "FROM creators c LEFT JOIN items i ON i.creator_id=c.remote_id "
         # An archived creator's page keeps every work we ever knew, not just kept ones.
+        "AND i.remote_id NOT IN (SELECT item_id FROM local_removals) "
         f"AND (c.archive_status<>'active' OR {library_item_sql('i')}) "
         "LEFT JOIN creator_subscriptions cs ON cs.creator_id=c.remote_id "
         f"{where} GROUP BY c.remote_id"

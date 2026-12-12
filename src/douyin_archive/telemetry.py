@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import resource
 import shutil
 import sys
 import time
@@ -41,6 +40,10 @@ def process_memory_bytes() -> int:
                     return int(line.split()[1]) * 1024
         except (OSError, ValueError, IndexError):
             pass
+    if os.name != "posix":
+        return 0
+    import resource
+
     maximum = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     return maximum if sys.platform == "darwin" else maximum * 1024
 
@@ -120,7 +123,7 @@ def system_memory() -> tuple[int, int]:
         total = int(os.sysconf("SC_PHYS_PAGES")) * page_size
         available = int(os.sysconf("SC_AVPHYS_PAGES")) * page_size
         return total, max(total - available, 0)
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):
         return 0, 0
 
 
@@ -128,7 +131,7 @@ def system_snapshot() -> dict[str, object]:
     cpu_count = os.cpu_count() or 1
     try:
         load_1, load_5, load_15 = os.getloadavg()
-    except OSError:
+    except (OSError, AttributeError):
         load_1 = load_5 = load_15 = 0.0
     memory_total, memory_used = system_memory()
     return {

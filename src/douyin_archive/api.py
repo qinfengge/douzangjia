@@ -158,13 +158,14 @@ def create_app(settings: Settings, *, auth_service=None, runtime_factory=None) -
         await library_repository.backfill_legacy_collections()
         await library_repository.ensure_account_sources()
         application.state.database = owned_database
+        application.state.purge_lock = asyncio.Lock()
         application.state.archive_repository = ArchiveRepository(owned_database)
         application.state.library_repository = library_repository
         application.state.job_repository = JobRepository(owned_database)
         application.state.dashboard_events = DashboardEventBus()
         application.state.settings_store = SettingsStore(
             owned_database,
-            defaults=RuntimeSettings(sync_interval_seconds=settings.sync_interval_seconds),
+            defaults=RuntimeSettings.from_env(settings),
         )
         browser_coordinator = BrowserCoordinator(BrowserProfileStore(settings.archive_root))
         application.state.browser_coordinator = browser_coordinator
@@ -617,6 +618,7 @@ def create_app(settings: Settings, *, auth_service=None, runtime_factory=None) -
     from .routes.library import router as library_router
     from .routes.media import router as media_router
     from .routes.playback import router as playback_router
+    from .routes.removals import router as removals_router
     from .routes.review import router as review_router
     from .routes.settings import router as settings_router
 
@@ -632,6 +634,7 @@ def create_app(settings: Settings, *, auth_service=None, runtime_factory=None) -
     app.include_router(library_router)
     app.include_router(media_router)
     app.include_router(playback_router)
+    app.include_router(removals_router)
     app.include_router(review_router)
     app.include_router(settings_router)
 

@@ -94,7 +94,7 @@ export function LibraryPage({ route }: { route: LibraryRoute }) {
       ) : sourceId ? (
         <PageHeader title={t("来源")} />
       ) : (
-        <PageHeader title={t("全部作品")} subtitle="所有来源里发现过的作品，已取消收藏的也会永久保留。" />
+        <PageHeader title={t("全部作品")} subtitle="所有来源里发现过的作品，已取消收藏的也会永久保留。" actions={<a className="btn btn-secondary" href="#/trash">{t("回收站")}</a>} />
       )}
       {route.name === "search" && route.query ? <CreatorMatches query={route.query} /> : null}
       <FeedBrowser

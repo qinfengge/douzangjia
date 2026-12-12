@@ -9,6 +9,8 @@ SINGLETON_FILES = ("SingletonLock", "SingletonSocket", "SingletonCookie")
 
 
 def _process_alive(pid: int) -> bool:
+    if os.name != "posix":
+        return True  # Windows os.kill(pid, 0) can terminate the process.
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -26,6 +28,8 @@ class BrowserProfileStore:
 
     def prepare(self) -> Path:
         self.profile_path.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            return self.profile_path  # Windows inherits ACLs from the archive directory.
         os.chmod(self.profile_path, 0o700)
         if stat.S_IMODE(self.profile_path.stat().st_mode) != 0o700:
             raise PermissionError("browser profile must have mode 0700")
@@ -65,7 +69,7 @@ class BrowserProfileStore:
         return int(pid)
 
     def kill_singleton_owner(
-        self, *, hostname: str | None = None, signal_number: int = signal.SIGKILL
+        self, *, hostname: str | None = None, signal_number: int | None = None
     ) -> bool:
         """Kill a Chromium that ignored a close request but still holds the profile.
 
@@ -73,6 +77,10 @@ class BrowserProfileStore:
         browser keeps SingletonLock, so a hung shutdown would otherwise leave
         every later sync without a browser.
         """
+        if os.name != "posix":
+            return False
+        if signal_number is None:
+            signal_number = signal.SIGKILL
         pid = self.singleton_owner_pid(hostname=hostname)
         if pid is None or pid == os.getpid() or not _process_alive(pid):
             return False

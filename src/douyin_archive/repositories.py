@@ -215,7 +215,8 @@ class JobRepository:
             candidate = await self.db.fetchone(
                 "SELECT id FROM download_jobs "
                 "WHERE status IN ('pending', 'retry') AND next_attempt_at <= ? "
-                "ORDER BY next_attempt_at, id LIMIT 1",
+                "AND (kind <> 'download' OR remote_id NOT IN (SELECT item_id FROM local_removals)) "
+                "ORDER BY next_attempt_at, priority DESC, id LIMIT 1",
                 (now,),
             )
             if candidate is None:

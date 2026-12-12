@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/nas-sync-foundation]
     tags: ["v*"]
   pull_request:
 
@@ -38,6 +38,7 @@ jobs:
       - run: npm run build
 
   image:
+    if: github.ref != 'refs/heads/feature/nas-sync-foundation'
     needs: [backend, web]
     runs-on: ubuntu-latest
     permissions:

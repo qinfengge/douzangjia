@@ -7,7 +7,7 @@ import { formatRelative } from "../lib/format";
 import { describeHealth } from "../lib/health";
 import { useTheme } from "../theme/theme-context";
 import type { ThemePreference } from "../theme/theme-context";
-import { Avatar, PageHeader, Segmented, Select } from "../ui/primitives";
+import { Avatar, PageHeader, Segmented, Select, Switch } from "../ui/primitives";
 import { AutoBackupSetting } from "./AutoBackupSetting";
 import { NotificationsPanel } from "./NotificationsPanel";
 import { currentLocale, setLocale, t, type Locale } from "../i18n/t";
@@ -72,6 +72,17 @@ export function SyncSettingsPanel() {
           onChange={(value) => void change("sync_interval_seconds", Number(value))}
         />
       </div>
+      <div className="setting">
+        <div className="setting-text">
+          <strong>{t("夜间暂停自动同步")}</strong>
+          <small>{t("按北京时间执行，起止时间相同表示全天可同步。手动同步和下载不受影响。")}</small>
+        </div>
+        <Switch label={t("夜间暂停自动同步")} checked={values?.quiet_hours_enabled ?? false} disabled={!values || !!saving} onChange={(enabled) => void change("quiet_hours_enabled", enabled)} />
+      </div>
+      {values?.quiet_hours_enabled && <div className="nas-fields nas-hours">
+        <label>{t("暂停时间")}<input type="time" required value={values.quiet_hours_start ?? "00:00"} disabled={!!saving} onChange={(e) => e.target.value && void change("quiet_hours_start", e.target.value)} /></label>
+        <label>{t("恢复时间")}<input type="time" required value={values.quiet_hours_end ?? "08:00"} disabled={!!saving} onChange={(e) => e.target.value && void change("quiet_hours_end", e.target.value)} /></label>
+      </div>}
       <div className="setting">
         <div className="setting-text">
           <strong>{t("同时下载的任务数")}</strong>

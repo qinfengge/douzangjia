@@ -163,6 +163,12 @@ class ArchiveService:
     ) -> int:
         skipped = 0
         for item_id in item_ids:
+            if await self.db.fetchone("SELECT 1 FROM local_removals WHERE item_id=?", (item_id,)):
+                if strict and kind == "item":
+                    await self.batches.set_status(batch.id, "failed", error_code="ITEM_REMOVED")
+                    raise ArchiveTargetNotFound(item_id)
+                skipped += 1
+                continue
             job = await self.jobs.get_by_key("download", item_id)
             if job is None:
                 ready = await self.db.fetchone(
@@ -191,6 +197,9 @@ class ArchiveService:
             job = await self.download_policy.record_intent(
                 item_id, "manual", f"{kind}:{target_id}", payload
             )
+            if job is None:
+                skipped += 1
+                continue
             await self.db.execute(
                 "UPDATE download_jobs SET batch_id=?, priority=MAX(priority, 100) "
                 "WHERE id=?",
@@ -219,9 +228,10 @@ class ArchiveService:
 
     async def _synced_payload(self, item_id: str) -> dict[str, object] | None:
         rows = await self.db.fetchall(
-            "SELECT metadata_json FROM source_items WHERE item_id=? "
-            "ORDER BY last_seen_at DESC, source_id",
-            (item_id,),
+            "SELECT metadata_json FROM (SELECT metadata_json FROM source_items WHERE item_id=? "
+            "ORDER BY last_seen_at DESC, source_id) UNION ALL "
+            "SELECT metadata_json FROM creator_works WHERE item_id=?",
+            (item_id, item_id),
         )
         for row in rows:
             try:

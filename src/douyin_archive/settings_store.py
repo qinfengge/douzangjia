@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
+from .config import Settings
 from .db import Database
 
 
@@ -13,9 +14,17 @@ class RuntimeSettings(BaseModel):
     """Values people may change from the UI; env vars only seed the defaults."""
 
     sync_interval_seconds: int = Field(default=300, ge=60, le=86_400)
+    quiet_hours_enabled: bool = False
+    quiet_hours_start: str = Field(default="00:00", pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    quiet_hours_end: str = Field(default="08:00", pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
     download_workers: int = Field(default=2, ge=1, le=8)
     remote_check_per_day: int = Field(default=200, ge=0, le=5_000)
     notifications: dict[str, Any] = Field(default_factory=dict)
+
+
+    @classmethod
+    def from_env(cls, settings: Settings) -> RuntimeSettings:
+        return cls.model_validate(settings, from_attributes=True)
 
 
 class SettingsStore:

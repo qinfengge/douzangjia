@@ -33,6 +33,10 @@ class CreatorSubscription:
     last_scan_at: int | None
     next_scan_at: int | None
     last_error_code: str | None
+    media_type: str = "all"
+    since: int | None = None
+    max_items: int | None = None
+    priority: int = 100
 
 
 class ArchiveBatchRepository:
@@ -190,17 +194,20 @@ class ArchiveBatchRepository:
         )
         failed = sum(1 for row in rows if row["job_status"] == "failed")
         downloaded_bytes = sum(int(row["downloaded_bytes"]) for row in rows)
-        if batch.status in {"paused", "cancelled"}:
+        discovering = batch.kind == "creator" and batch.status == "discovering"
+        failed_scan = batch.status == "failed" and batch.error_code
+        if discovering or failed_scan or batch.status in {"paused", "cancelled"}:
             status = batch.status
         elif not rows and batch.status == "queued":
-            # Still being filled in the background; the filler finishes it.
             status = "queued"
-        elif not rows or completed == len(rows):
-            status = "completed"
-        elif failed == len(rows):
+        elif rows and failed == len(rows) and completed == 0:
             status = "failed"
-        elif completed + failed == len(rows):
-            # Nothing left to download; the failures stay visible for a retry.
+        elif all(
+            row["has_ready_media"] or row["job_status"] in ("completed", "failed", "cancelled")
+            or (batch.kind == "creator" and row["job_status"] is None)
+            for row in rows
+        ):
+            # Metadata-only creator works have no download to wait for.
             status = "completed"
         else:
             status = "running"
@@ -209,7 +216,7 @@ class ArchiveBatchRepository:
         await self.db.execute(
             "UPDATE archive_batches SET status=?, discovered_count=?, "
             "completed_count=?, failed_count=?, downloaded_bytes=?, "
-            "updated_at=?, finished_at=? WHERE id=?",
+            "updated_at=?, finished_at=? WHERE id=? AND status=?",
             (
                 status,
                 len(rows),
@@ -218,7 +225,7 @@ class ArchiveBatchRepository:
                 downloaded_bytes,
                 now,
                 finished_at,
-                batch_id,
+                batch_id, batch.status,
             ),
         )
         return await self.get_batch(batch_id)
@@ -242,7 +249,9 @@ class ArchiveBatchRepository:
             "scan_interval_seconds=excluded.scan_interval_seconds, "
             "archive_new_items=excluded.archive_new_items, "
             "next_scan_at=CASE WHEN excluded.enabled=1 THEN "
-            "COALESCE(creator_subscriptions.next_scan_at, excluded.next_scan_at) "
+            "CASE WHEN creator_subscriptions.scan_interval_seconds<>excluded.scan_interval_seconds "
+            "THEN COALESCE(creator_subscriptions.last_scan_at+excluded.scan_interval_seconds, excluded.next_scan_at) "
+            "ELSE COALESCE(creator_subscriptions.next_scan_at, excluded.next_scan_at) END "
             "ELSE NULL END, updated_at=excluded.updated_at",
             (
                 creator_id,
@@ -261,13 +270,17 @@ class ArchiveBatchRepository:
 
     async def get_subscription(self, creator_id: str) -> CreatorSubscription | None:
         row = await self.db.fetchone(
-            "SELECT * FROM creator_subscriptions WHERE creator_id=?", (creator_id,)
+            "SELECT s.*, r.media_type, r.since, r.max_items, r.priority "
+            "FROM creator_subscriptions s LEFT JOIN creator_rules r USING(creator_id) "
+            "WHERE s.creator_id=?", (creator_id,)
         )
         if row is None:
             return None
         return CreatorSubscription(
             creator_id=str(row["creator_id"]),
             enabled=bool(row["enabled"]),
+            media_type=row["media_type"] or "all",
+            since=row["since"], max_items=row["max_items"], priority=row["priority"] or 100,
             scan_interval_seconds=int(row["scan_interval_seconds"]),
             archive_new_items=bool(row["archive_new_items"]),
             last_scan_at=(
@@ -288,9 +301,9 @@ class ArchiveBatchRepository:
     ) -> list[CreatorSubscription]:
         due_at = int(time.time()) if now is None else now
         rows = await self.db.fetchall(
-            "SELECT creator_id FROM creator_subscriptions "
+            "SELECT creator_id FROM creator_subscriptions LEFT JOIN creator_rules USING(creator_id) "
             "WHERE enabled=1 AND next_scan_at IS NOT NULL AND next_scan_at<=? "
-            "ORDER BY next_scan_at, creator_id LIMIT ?",
+            "ORDER BY COALESCE(priority,100) DESC, next_scan_at, creator_id LIMIT ?",
             (due_at, limit),
         )
         result: list[CreatorSubscription] = []

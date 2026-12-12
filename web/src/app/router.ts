@@ -16,6 +16,8 @@ export type Route =
   | { name: "starred"; filters: LibraryFilters }
   | { name: "search"; query: string; filters: LibraryFilters }
   | { name: "creators"; query: string }
+  | { name: "subscriptions" }
+  | { name: "trash" }
   | { name: "vanished" }
   | { name: "creator"; creatorId: string; filters: LibraryFilters }
   | { name: "album"; albumId: number; filters: LibraryFilters }
@@ -68,6 +70,10 @@ export function parseRoute(hash: string): Route {
       return { name: "creators", query: params.get("q") ?? "" };
     case "creator":
       return segments[1] ? { name: "creator", creatorId: segments[1], filters } : { name: "creators", query: "" };
+    case "subscriptions":
+      return { name: "subscriptions" };
+    case "trash":
+      return { name: "trash" };
     case "vanished":
       return { name: "vanished" };
     case "review":
@@ -111,6 +117,10 @@ export function routeHref(route: Route): string {
     case "creators":
       path = "/creators";
       if (route.query) params.set("q", route.query);
+      break;
+    case "subscriptions":
+    case "trash":
+      path = "/" + route.name;
       break;
     case "vanished":
       path = "/vanished";

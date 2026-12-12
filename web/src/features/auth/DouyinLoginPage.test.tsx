@@ -47,7 +47,8 @@ class FakeWebSocket {
   }
 }
 
-function openBrowserSocket() {
+async function openBrowserSocket() {
+  await vi.waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0));
   const socket = FakeWebSocket.instances.at(-1)!;
   act(() => {
     socket.readyState = FakeWebSocket.OPEN;
@@ -89,7 +90,7 @@ it("shows the full persistent NAS browser without exposing cookie text", async (
   expect(api.beginDouyinLogin).toHaveBeenCalledOnce();
 
   const canvas = await screen.findByLabelText("抖音登录二维码");
-  openBrowserSocket();
+  await openBrowserSocket();
   expect(canvas).toBeVisible();
   expect(canvas.tagName).toBe("CANVAS");
   expect(canvas).toHaveAttribute("width", "1280");
@@ -112,7 +113,7 @@ it("forwards pointer down, move, and up while the gesture is happening", async (
   vi.mocked(api.submitDouyinPointer).mockResolvedValue({ accepted: true });
   render(<DouyinLoginPage />);
   const canvas = await screen.findByLabelText("抖音登录二维码");
-  const socket = openBrowserSocket();
+  const socket = await openBrowserSocket();
   vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({
     x: 10,
     y: 20,
@@ -150,7 +151,7 @@ it("forwards OTP digits and editing keys while the live image is focused", async
   const user = userEvent.setup();
   render(<DouyinLoginPage />);
   const canvas = await screen.findByLabelText("抖音登录二维码");
-  const socket = openBrowserSocket();
+  const socket = await openBrowserSocket();
 
   canvas.focus();
   await user.keyboard("07{Backspace}{Enter}");
@@ -195,7 +196,7 @@ it("tells people to complete Douyin's slider check in the live view", async () =
   });
   render(<DouyinLoginPage />);
   await screen.findByLabelText("抖音登录二维码");
-  openBrowserSocket();
+  await openBrowserSocket();
 
   expect(screen.getByRole("status")).toHaveTextContent("请直接在上方画面里拖动滑块");
 });

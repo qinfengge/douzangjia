@@ -3,11 +3,11 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import re
 import time
-from dataclasses import asdict
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -45,6 +45,15 @@ class SubscriptionRequest(BaseModel):
         default=21_600, ge=900, le=2_592_000, alias="scanIntervalSeconds"
     )
     archive_new_items: bool = Field(default=True, alias="archiveNewItems")
+    media_type: Literal["all", "video", "gallery"] = Field("all", alias="mediaType")
+    since: int | None = Field(None, ge=0, le=253402300799)
+    max_items: int | None = Field(None, ge=1, le=100000, alias="maxItems")
+    priority: Literal[50, 100, 150] = 100
+
+
+class AddSubscriptions(SubscriptionRequest):
+    profiles: list[str] = Field(min_length=1, max_length=100)
+
 
 
 def _serialize_batch(batch: ArchiveBatch) -> dict[str, object]:
@@ -338,19 +347,110 @@ async def put_creator_subscription(
             status_code=404,
             content={"code": "CREATOR_NOT_FOUND", "message": "创作者不存在"},
         )
-    subscription = await ArchiveBatchRepository(database).upsert_subscription(
-        creator_id,
-        enabled=payload.enabled,
-        scan_interval_seconds=payload.scan_interval_seconds,
-        archive_new_items=payload.archive_new_items,
+    async with database.transaction(immediate=True):
+        await _save_rule(database, creator_id, payload)
+    return await _subscription(database, creator_id)
+
+
+async def _save_rule(database, creator_id: str, payload: SubscriptionRequest) -> None:
+    batches = ArchiveBatchRepository(database)
+    previous = await batches.get_subscription(creator_id)
+    interval = payload.scan_interval_seconds
+    download = payload.archive_new_items
+    if previous is not None:
+        if "scan_interval_seconds" not in payload.model_fields_set:
+            interval = previous.scan_interval_seconds
+        if "archive_new_items" not in payload.model_fields_set:
+            download = previous.archive_new_items
+    await batches.upsert_subscription(
+        creator_id, enabled=payload.enabled, scan_interval_seconds=interval,
+        archive_new_items=download,
     )
-    data = asdict(subscription)
+    # The toggle in the existing creator page sends only the original three fields.
+    if {"media_type", "since", "priority", "max_items"} & payload.model_fields_set:
+        await database.execute(
+            "INSERT INTO creator_rules (creator_id, media_type, since, max_items, priority) "
+            "VALUES (?,?,?,?,?) ON CONFLICT(creator_id) DO UPDATE SET media_type=excluded.media_type, "
+            "since=excluded.since, max_items=excluded.max_items, priority=excluded.priority",
+            (creator_id, payload.media_type, payload.since, payload.max_items, payload.priority),
+        )
+
+
+async def _subscription(database, creator_id):
+    subscription = await ArchiveBatchRepository(database).get_subscription(creator_id)
+    if subscription is None:
+        raise HTTPException(404, "订阅不存在")
     return {
-        "creatorId": data["creator_id"],
-        "enabled": data["enabled"],
-        "scanIntervalSeconds": data["scan_interval_seconds"],
-        "archiveNewItems": data["archive_new_items"],
-        "lastScanAt": data["last_scan_at"],
-        "nextScanAt": data["next_scan_at"],
-        "lastErrorCode": data["last_error_code"],
+        "creatorId": creator_id, "enabled": subscription.enabled,
+        "scanIntervalSeconds": subscription.scan_interval_seconds,
+        "archiveNewItems": subscription.archive_new_items,
+        "lastScanAt": subscription.last_scan_at, "nextScanAt": subscription.next_scan_at,
+        "lastErrorCode": subscription.last_error_code, "mediaType": subscription.media_type,
+        "since": subscription.since, "maxItems": subscription.max_items,
+        "priority": subscription.priority,
     }
+
+
+@router.get("/creator-subscriptions")
+async def list_subscriptions(request: Request):
+    database = request.app.state.database
+    creators = await database.fetchall(
+        "SELECT s.creator_id, c.nickname FROM creator_subscriptions s "
+        "JOIN creators c ON c.remote_id=s.creator_id ORDER BY s.created_at DESC, s.creator_id"
+    )
+    result = []
+    for creator in creators:
+        key = creator["creator_id"]
+        history = await database.fetchall(
+            "SELECT id,status,created_at AS createdAt,discovered_count AS discoveredCount,"
+            "completed_count AS completedCount,failed_count AS failedCount,error_code AS errorCode "
+            "FROM archive_batches WHERE kind='creator' AND target_id=? ORDER BY id DESC LIMIT 5",
+            (key,),
+        )
+        result.append({**await _subscription(database, key), "nickname": creator["nickname"],
+                       "history": [dict(row) for row in history]})
+    return {"items": result}
+
+
+@router.post("/creator-subscriptions")
+async def add_subscriptions(payload: AddSubscriptions, request: Request):
+    ids = set()
+    for profile in payload.profiles:
+        match = re.fullmatch(
+            r"(?:https://(?:www\.)?douyin\.com/user/)?([a-zA-Z0-9_-]{5,160})/?(?:[?#].*)?",
+            profile.strip(),
+        )
+        if not match or match[1] == "self":
+            return JSONResponse(status_code=400, content={"code": "INVALID_PROFILE", "message": "请输入抖音博主主页完整链接或 sec_uid"})
+        ids.add(match[1])
+    db = request.app.state.database
+    added = 0
+    async with db.transaction(immediate=True):
+        for key in ids:
+            await db.execute(
+                "INSERT OR IGNORE INTO creators (remote_id,nickname,first_seen_at,last_seen_at) "
+                "VALUES (?,?,unixepoch(),unixepoch())", (key, key),
+            )
+            if not await ArchiveBatchRepository(db).get_subscription(key):
+                await _save_rule(db, key, payload)
+                added += 1
+    return {"added": added}
+
+
+@router.delete("/creator-subscriptions/{creator_id}")
+async def unsubscribe(creator_id: str, request: Request):
+    await request.app.state.database.execute(
+        "DELETE FROM creator_subscriptions WHERE creator_id=?", (creator_id,)
+    )
+    return {"ok": True}
+
+
+@router.post("/creator-subscriptions/{creator_id}/sync", status_code=202)
+async def scan_subscription(creator_id: str, request: Request, full: bool = False):
+    rule = await ArchiveBatchRepository(request.app.state.database).get_subscription(creator_id)
+    if rule is None:
+        raise HTTPException(404, "订阅不存在")
+    runtime = request.app.state.runtime
+    if runtime is None:
+        raise HTTPException(503, "同步服务未运行")
+    return _serialize_batch(await runtime.trigger_creator_archive(creator_id, full_scan=full, rule=rule))

@@ -11,6 +11,7 @@ import {
   type Creator,
 } from "../app/api";
 import { useAppData } from "../app/appDataContext";
+import { moveToTrash } from "../app/api";
 import { navigate, routeHref, type LibraryFilters, type Route } from "../app/router";
 import { ARCHIVE_STATUS_HINT, ARCHIVE_STATUS_LABEL, formerNames, isArchived } from "../lib/creatorArchive";
 import { formatCount, formatDate, formatInteger, formatRelative } from "../lib/format";
@@ -70,7 +71,7 @@ export function CreatorsPage({ query }: { query: string }) {
 
   return (
     <>
-      <PageHeader title={t("博主")} subtitle="收藏里出现过的所有创作者" />
+      <PageHeader title={t("博主")} subtitle="收藏里出现过的所有创作者" actions={<a className="btn btn-secondary" href="#/subscriptions">{t("订阅管理")}</a>} />
       <div className="toolbar">
         <form className="search search-inline" onSubmit={(event) => event.preventDefault()}>
           <MagnifyingGlass size={16} weight="bold" />
@@ -150,7 +151,7 @@ export function CreatorPage({ route }: { route: Extract<Route, { name: "creator"
   async function toggleSubscription(enabled: boolean) {
     if (!creator) return;
     try {
-      const subscription = await updateCreatorSubscription(creator.id, enabled);
+      const subscription = await updateCreatorSubscription(creator.id, enabled, creator.subscription);
       setCreator({ ...creator, subscription });
       toast(enabled ? t("会定期收录这位博主的新作品") : t("已停止自动收录"));
     } catch {
@@ -223,6 +224,16 @@ export function CreatorPage({ route }: { route: Extract<Route, { name: "creator"
         </div>
         {creator ? (
           <div className="profile-actions">
+            <a className="btn btn-secondary btn-sm" href="#/subscriptions">{t("订阅管理")}</a>
+            <button type="button" className="btn btn-ghost btn-sm nas-danger" onClick={async () => {
+              if (!window.confirm(t("将「{name}」在所有本地来源的已收录作品移到回收站？抖音账号不受影响，订阅仍会收录新作品。", { name: creator.nickname }))) return;
+              try {
+                await moveToTrash({ creatorId: creator.id });
+                navigate({ name: "trash" });
+              } catch (error) {
+                toast(error instanceof Error ? error.message : t("操作失败"));
+              }
+            }}>{t("移除已收录作品")}</button>
             <label className="chip chip-switch" title={creator.subscription?.lastScanAt ? t("上次检查 {when}", { when: formatRelative(creator.subscription.lastScanAt) }) : undefined}>
               {t("自动收录新作品")}
               <Switch checked={subscribed} onChange={(value) => void toggleSubscription(value)} label={t("自动收录这位博主的新作品")} />

@@ -78,12 +78,14 @@ class DownloadPolicyService:
         origin_type: str,
         origin_id: str,
         payload: dict[str, Any],
-    ) -> DownloadJob:
+    ) -> DownloadJob | None:
         if origin_type not in {"source", "manual", "creator"}:
             raise ValueError("invalid download intent origin")
         now = int(time.time())
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         async with self.db.transaction(immediate=True):
+            if await self.db.fetchone("SELECT 1 FROM local_removals WHERE item_id=?", (item_id,)):
+                return None
             await self.db.execute(
                 "INSERT INTO download_intents "
                 "(item_id, origin_type, origin_id, active, payload_json, created_at, updated_at) "

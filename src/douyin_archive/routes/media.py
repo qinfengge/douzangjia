@@ -64,7 +64,7 @@ async def _ready_media(request: Request, media_id: int):
     """Return (row, path) for a ready media file confined to ``objects/``."""
     row = await request.app.state.database.fetchone(
         "SELECT relative_path, mime_type, media_type FROM media_files "
-        "WHERE id=? AND status='ready'",
+        "WHERE id=? AND status='ready' AND item_id NOT IN (SELECT item_id FROM local_removals)",
         (media_id,),
     )
     if row is None or not row["relative_path"]:
@@ -157,7 +157,7 @@ def _live_stream(request: Request) -> LiveStreamResolver | None:
 async def item_stream(remote_id: str, request: Request):
     """A work not saved yet, relayed from Douyin so it plays while it downloads."""
     database = request.app.state.database
-    if await database.fetchone("SELECT 1 FROM items WHERE remote_id=?", (remote_id,)) is None:
+    if await database.fetchone("SELECT 1 FROM items WHERE remote_id=? AND remote_id NOT IN (SELECT item_id FROM local_removals)", (remote_id,)) is None:
         return JSONResponse(
             status_code=404, content={"code": "ITEM_NOT_FOUND", "message": "归档作品不存在"}
         )

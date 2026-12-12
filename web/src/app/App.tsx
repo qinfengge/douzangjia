@@ -4,6 +4,8 @@ import { DouyinLoginPage } from "../features/auth/DouyinLoginPage";
 import { LocalLoginPage } from "../features/auth/LocalLoginPage";
 import { OwnerMigrationPage } from "../features/auth/OwnerMigrationPage";
 import { SetupPage } from "../features/setup/SetupPage";
+import { SubscriptionsPage } from "../pages/SubscriptionsPage";
+import { TrashPage } from "../pages/TrashPage";
 import { ActivityPage } from "../pages/ActivityPage";
 import { CreatorPage, CreatorsPage } from "../pages/CreatorsPage";
 import { ReviewPage } from "../pages/ReviewPage";
@@ -100,6 +102,10 @@ function RoutedPage() {
     case "tag":
     case "gone":
       return <LibraryPage route={route} />;
+    case "subscriptions":
+      return <SubscriptionsPage />;
+    case "trash":
+      return <TrashPage />;
     case "creators":
       return <CreatorsPage query={route.query} />;
     case "creator":

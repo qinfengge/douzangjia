@@ -79,7 +79,7 @@ class CollectionReview:
             "FROM (SELECT si.item_id, MIN(si.first_seen_at) AS added_at FROM source_items si "
             "JOIN library_sources ls ON ls.id=si.source_id "
             f"WHERE ls.kind NOT IN ({excluded}) GROUP BY si.item_id) m "
-            "JOIN items i ON i.remote_id=m.item_id",
+            "JOIN items i ON i.remote_id=m.item_id WHERE m.item_id NOT IN (SELECT item_id FROM local_removals)",
             NOT_COLLECTED,
         )
         months: dict[str, list[int]] = defaultdict(lambda: [0, 0])

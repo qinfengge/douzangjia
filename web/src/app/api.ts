@@ -572,6 +572,9 @@ export type Page<T> = { items: T[]; nextCursor: string | null };
 
 export type RuntimeSettings = {
   sync_interval_seconds: number;
+  quiet_hours_enabled?: boolean;
+  quiet_hours_start?: string;
+  quiet_hours_end?: string;
   download_workers: number;
   remote_check_per_day: number;
   notifications: Record<string, unknown>;
@@ -781,10 +784,10 @@ export const archiveCreator = (creatorId: string) =>
   request<ArchiveBatch>(`/api/archive/creators/${encodeURIComponent(creatorId)}`, { method: "POST" });
 export const archiveSource = (sourceId: string) =>
   request<ArchiveBatch>(`/api/archive/sources/${encodeURIComponent(sourceId)}`, { method: "POST" });
-export const updateCreatorSubscription = (creatorId: string, enabled: boolean) =>
+export const updateCreatorSubscription = (creatorId: string, enabled: boolean, previous?: CreatorSubscription | null) =>
   request<CreatorSubscription>(`/api/creator-subscriptions/${encodeURIComponent(creatorId)}`, {
     method: "PUT",
-    body: JSON.stringify({ enabled, scanIntervalSeconds: 21_600, archiveNewItems: true }),
+    body: JSON.stringify({ enabled, scanIntervalSeconds: previous?.scanIntervalSeconds ?? 21_600, archiveNewItems: previous?.archiveNewItems ?? true }),
   });
 export const beginDouyinLogin = () =>
   request<LoginStatus>("/api/douyin/login", { method: "POST" });
@@ -855,3 +858,32 @@ export type BackupStatus = {
 
 export const fetchBackupStatus = () => request<BackupStatus>("/api/backup/status");
 export const backupNow = () => request<BackupStatus>("/api/backup/now", { method: "POST" });
+
+export type SyncRule = Pick<CreatorSubscription, "enabled" | "scanIntervalSeconds" | "archiveNewItems"> & {
+  mediaType: "all" | "video" | "gallery";
+  since: number | null;
+  maxItems: number | null;
+  priority: number;
+};
+export type SubscriptionRow = SyncRule & CreatorSubscription & {
+  creatorId: string;
+  nickname: string;
+  history: { id: number; status: string; createdAt: number; discoveredCount: number; completedCount: number; failedCount: number; errorCode: string | null }[];
+};
+const subscriptions = "/api/creator-subscriptions";
+const subscriptionUrl = (id: string) => subscriptions + "/" + encodeURIComponent(id);
+export const fetchSubscriptions = () => request<{ items: SubscriptionRow[] }>(subscriptions);
+export const addSubscriptions = (profiles: string[], rule: SyncRule) =>
+  request<{ added: number }>(subscriptions, { method: "POST", body: JSON.stringify({ profiles, ...rule }) });
+export const saveSubscription = (id: string, rule: SyncRule) =>
+  request<CreatorSubscription>(subscriptionUrl(id), { method: "PUT", body: JSON.stringify(rule) });
+export const scanSubscription = (id: string, full: boolean) =>
+  request<ArchiveBatch>(subscriptionUrl(id) + "/sync?full=" + full, { method: "POST" });
+export const unsubscribe = (id: string) => request(subscriptionUrl(id), { method: "DELETE" });
+
+export type RemovedWork = { id: string; description: string; author: string; removedAt: number; purgedAt: number | null; bytes: number | null };
+export const fetchTrash = (offset: number) => request<{ items: RemovedWork[]; more: boolean }>("/api/trash?offset=" + offset);
+export const moveToTrash = (target: { itemIds: string[] } | { creatorId: string }) =>
+  request<{ removed: number }>("/api/trash", { method: "POST", body: JSON.stringify(target) });
+export const restoreWork = (id: string) => request("/api/trash/" + encodeURIComponent(id) + "/restore", { method: "POST" });
+export const purgeWork = (id: string) => request("/api/trash/" + encodeURIComponent(id), { method: "DELETE" });

@@ -65,7 +65,7 @@ class ArchiveVerifier:
         now = int(self.clock())
         rows = await self.db.fetchall(
             "SELECT id, item_id, relative_path, byte_size FROM media_files "
-            "WHERE status='ready' AND relative_path IS NOT NULL "
+            "WHERE status='ready' AND relative_path IS NOT NULL AND item_id NOT IN (SELECT item_id FROM local_removals) "
             "AND (present_at IS NULL OR present_at < ?) "
             "ORDER BY present_at IS NOT NULL, present_at, id LIMIT ?",
             (now - PRESENCE_RECHECK_SECONDS, PRESENCE_FILES_PER_RUN),
@@ -97,7 +97,7 @@ class ArchiveVerifier:
         now = int(self.clock())
         rows = await self.db.fetchall(
             "SELECT id, item_id, relative_path, byte_size, checksum_sha256 FROM media_files "
-            "WHERE status='ready' AND relative_path IS NOT NULL "
+            "WHERE status='ready' AND relative_path IS NOT NULL AND item_id NOT IN (SELECT item_id FROM local_removals) "
             "AND (verified_at IS NULL OR verified_at < ?) "
             "ORDER BY verified_at IS NOT NULL, verified_at, id LIMIT ?",
             (now - RECHECK_AFTER_SECONDS, MAX_FILES_PER_RUN),
@@ -162,7 +162,7 @@ class ArchiveVerifier:
         await self.db.execute(
             # verified_at is cleared so the fresh copy is checked as soon as it lands.
             "UPDATE media_files SET status='pending', verify_status=?, verify_failed_at=?, "
-            "verified_at=NULL, present_at=NULL, downloaded_bytes=0, updated_at=? WHERE id=?",
+            "verified_at=NULL, present_at=NULL, downloaded_bytes=0, updated_at=? WHERE id=? AND item_id NOT IN (SELECT item_id FROM local_removals)",
             (problem, now, now, row["id"]),
         )
         # The old link has long expired; queue it as one so a fresh URL is fetched.

@@ -105,7 +105,7 @@ async def export_catalog(request: Request):
             stored: dict[str, list[str]] = {}
             for row in await database.fetchall(
                 "SELECT item_id, relative_path FROM media_files "
-                f"WHERE item_id IN ({marks}) AND status='ready' AND relative_path IS NOT NULL "
+                f"WHERE item_id IN ({marks}) AND status='ready' AND relative_path IS NOT NULL AND item_id NOT IN (SELECT item_id FROM local_removals) "
                 "ORDER BY item_id, asset_index",
                 ids,
             ):
@@ -119,7 +119,7 @@ async def export_catalog(request: Request):
                 listing = _listing_row(work, display_title(str(work.get("description") or ""), author), "")
                 files = stored.get(item_id, [])
                 if kind == "gallery" and files:
-                    location = str(Path(files[0]).parent) + "/"
+                    location = Path(files[0]).parent.as_posix() + "/"
                 else:
                     location = files[0] if files else ""
                 collected = work.get("first_seen_at")
@@ -168,7 +168,7 @@ async def _plan(
         marks = ",".join("?" * len(chunk))
         for row in await database.fetchall(
             "SELECT id, item_id, asset_index, media_type, relative_path FROM media_files "
-            f"WHERE item_id IN ({marks}) AND status='ready' AND relative_path IS NOT NULL "
+            f"WHERE item_id IN ({marks}) AND status='ready' AND relative_path IS NOT NULL AND item_id NOT IN (SELECT item_id FROM local_removals) "
             "ORDER BY item_id, asset_index",
             chunk,
         ):

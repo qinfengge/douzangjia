@@ -13,7 +13,7 @@ import httpx
 
 from .account_health import AccountHealthService, DouyinAccountProfile
 from .archive_handler import ArchiveJobHandler
-from .archive_repository import ArchiveBatch, ArchiveBatchRepository
+from .archive_repository import ArchiveBatch, ArchiveBatchRepository, CreatorSubscription
 from .auth_service import AuthService
 from .browser_coordinator import BrowserCoordinator
 from .config import Settings
@@ -55,11 +55,20 @@ from .remote_sampler import RUN_EVERY_SECONDS, RemoteCheckSampler
 from .repositories import ArchiveRepository, DownloadProgressRepository, JobRepository
 from .review import CHECK_EVERY_SECONDS as REVIEW_EVERY_SECONDS
 from .review import CollectionReview
-from .scheduler import configure_scheduler, daytime_job, in_quiet_hours, reschedule_sync
+from .scheduler import (
+    QuietPause,
+    check_window,
+    configure_scheduler,
+    daytime_cron,
+    daytime_job,
+    in_quiet_hours,
+    reschedule_sync,
+)
 from .settings_store import RuntimeSettings, SettingsStore
 from .sidecars import RUN_EVERY_SECONDS as SIDECAR_EVERY_SECONDS
 from .sidecars import SidecarWriter
 from .storage import CollectionProjector, ObjectStore
+from .sync_log import close_sync_log, metrics, open_sync_log
 from .sync_service import SyncResult, SyncService
 from .telemetry import TelemetrySampler
 from .worker import Worker
@@ -127,6 +136,10 @@ async def recover_interrupted_sync_runs(database: Database) -> int:
         "WHERE status IN ('queued', 'running')",
         (now,),
     )
+    await database.execute(
+        "UPDATE archive_batches SET status='failed', error_code='SYNC_INTERRUPTED', finished_at=? "
+        "WHERE kind='creator' AND status='discovering'", (now,)
+    )
     return cursor.rowcount
 
 
@@ -178,29 +191,57 @@ class RuntimeSyncCoordinator:
         return run_id
 
     async def run_incremental(self) -> SyncResult:
-        return await self._run(full_scan=False)
+        last = await self.database.fetchone(
+            "SELECT mode, status FROM sync_runs ORDER BY id DESC LIMIT 1"
+        )
+        return await self._run(full_scan=bool(last and last["status"] == "paused" and last["mode"] == "full"))
 
     async def run_full(self) -> SyncResult:
         return await self._run(full_scan=True)
 
-    async def trigger_creator_archive(self, creator_id: str) -> ArchiveBatch:
+    async def trigger_creator_archive(
+        self, creator_id: str, *, full_scan: bool = True, rule: CreatorSubscription | None = None
+    ) -> ArchiveBatch:
         batches = ArchiveBatchRepository(self.database)
-        batch = await batches.create_batch("creator", creator_id)
-        await batches.set_status(batch.id, "discovering")
-        task = asyncio.create_task(
-            self._run_creator_archive(
-                creator_id,
-                batch.id,
-                full_scan=True,
-                archive_new_items=True,
-            )
-        )
+        async with self.database.transaction(immediate=True):
+            batch = await batches.create_batch("creator", creator_id)
+            if batch.status != "queued":
+                return batch
+            await batches.set_status(batch.id, "discovering")
+        task = asyncio.create_task(self._scan_creator(creator_id, batch.id, full_scan, rule))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        current = await batches.get_batch(batch.id)
-        if current is None:
-            raise RuntimeError("creator archive batch disappeared")
-        return current
+        return await batches.get_batch(batch.id) or batch
+
+    async def _scan_creator(
+        self, creator_id: str, batch_id: int, full_scan: bool, rule: CreatorSubscription | None
+    ) -> None:
+        batches = ArchiveBatchRepository(self.database)
+        started = time.monotonic()
+        try:
+            async with asyncio.timeout(self.run_timeout_seconds):
+                result = await self._run_creator_archive(
+                    creator_id, batch_id, full_scan=full_scan,
+                    archive_new_items=rule.archive_new_items if rule else True, rule=rule
+                )
+            error = result.error_code if result else None
+        except QuietPause:
+            await batches.set_status(batch_id, "cancelled", error_code="QUIET_HOURS")
+            if rule:
+                await self.database.execute(
+                    "UPDATE creator_subscriptions SET last_error_code='QUIET_HOURS' WHERE creator_id=?",
+                    (creator_id,),
+                )
+            # Leave next_scan_at due so the next daytime tick retries it.
+            raise
+        except Exception as exc:
+            logger.exception("Creator scan failed batch=%d", batch_id)
+            error = getattr(exc, "code", "CREATOR_SYNC_FAILED")
+            await batches.set_status(batch_id, "failed", error_code=error)
+        metrics.info("source=creator batch=%d full=%s error=%s elapsed_ms=%d",
+                     batch_id, full_scan, error, (time.monotonic() - started) * 1000)
+        if rule:
+            await batches.finish_subscription_scan(creator_id, error_code=error)
 
     async def check_item_availability(self, remote_id: str) -> str:
         async with self._lock:
@@ -322,8 +363,10 @@ class RuntimeSyncCoordinator:
         *,
         full_scan: bool,
         archive_new_items: bool,
+        rule: CreatorSubscription | None = None,
     ) -> ArchiveBatch | None:
         async with self._lock:
+            check_window()
             batches = ArchiveBatchRepository(self.database)
             source = None
             cookies = await self.auth.load_cookies()
@@ -336,13 +379,18 @@ class RuntimeSyncCoordinator:
                 return await batches.get_batch(batch_id)
             try:
                 source = self.source_factory()
-                known_ids = await self.archive.list_known_item_ids()
+                known_ids = set()
+                if not full_scan and rule and rule.last_scan_at and not rule.last_error_code:
+                    rows = await self.database.fetchall(
+                        "SELECT item_id FROM creator_works WHERE creator_id=?", (creator_id,)
+                    )
+                    known_ids = {row["item_id"] for row in rows}
                 provider = DouyinProvider(source, known_ids=known_ids)
                 return await CreatorSyncService(provider, self.archive, self.jobs, batches).run(
                     creator_id,
                     batch_id,
-                    full_scan=full_scan,
-                    archive_new_items=archive_new_items,
+                    full_scan=full_scan or not known_ids,
+                    archive_new_items=archive_new_items, rule=rule,
                 )
             finally:
                 if source is not None:
@@ -353,28 +401,16 @@ class RuntimeSyncCoordinator:
         subscriptions = await batches.list_due_subscriptions()
         scanned = 0
         for subscription in subscriptions:
-            batch = await batches.create_batch("creator", subscription.creator_id)
-            try:
-                await self._run_creator_archive(
-                    subscription.creator_id,
-                    batch.id,
-                    full_scan=False,
-                    archive_new_items=subscription.archive_new_items,
-                )
-            except Exception:  # noqa: BLE001 - scheduler boundary persists stable state
-                await batches.finish_subscription_scan(
-                    subscription.creator_id, error_code="CREATOR_SYNC_FAILED"
-                )
-            else:
-                refreshed = await batches.get_batch(batch.id)
-                await batches.finish_subscription_scan(
-                    subscription.creator_id,
-                    error_code=(
-                        refreshed.error_code
-                        if refreshed is not None and refreshed.status == "failed"
-                        else None
-                    ),
-                )
+            check_window()
+            async with self.database.transaction(immediate=True):
+                current = await batches.get_subscription(subscription.creator_id)
+                if not current or not current.enabled or (current.next_scan_at or 0) > time.time():
+                    continue
+                batch = await batches.create_batch("creator", current.creator_id)
+                if batch.status != "queued":
+                    continue
+                await batches.set_status(batch.id, "discovering")
+            await self._scan_creator(current.creator_id, batch.id, False, current)
             scanned += 1
         return scanned
 
@@ -387,6 +423,7 @@ class RuntimeSyncCoordinator:
         next scheduled run starts from a fresh Chromium.
         """
         async with self._lock:
+            check_window()
             task = asyncio.create_task(self._run_locked(full_scan=full_scan, run_id=run_id))
             done, _ = await asyncio.wait({task}, timeout=self.run_timeout_seconds)
             if task in done:
@@ -457,17 +494,28 @@ class RuntimeSyncCoordinator:
             return await self._abandon_timed_out_run(run_id, BROWSER_STUCK_CODE)
         if authenticated:
             source = self.source_factory()
-            known_ids = await self.archive.list_known_item_ids()
-            provider = DouyinProvider(source, known_ids=known_ids)
+            provider = DouyinProvider(source, known_ids=set())
+            if not full_scan:
+                for row in await self.database.fetchall(
+                    "SELECT s.kind, s.remote_id, si.item_id FROM library_sources s "
+                    "JOIN source_items si ON si.source_id=s.id"
+                ):
+                    provider.source_ids.setdefault((row["kind"], row["remote_id"]), set()).add(row["item_id"])
         else:
             await self.database.execute(
                 "UPDATE auth_sessions SET status='expired' WHERE provider='douyin'"
             )
             provider = _ExpiredProvider()
         try:
+            started = time.monotonic()
             result = await SyncService(provider, self.archive, self.jobs).run(
                 full_scan=full_scan, run_id=run_id
             )
+            metrics.info("run=%d full=%s status=%s discovered=%d queued=%d error=%s elapsed_ms=%d",
+                         result.run_id, full_scan, result.status, result.discovered, result.enqueued,
+                         result.error_code, (time.monotonic() - started) * 1000)
+            if result.status == "paused":
+                return result
             if result.error_code == SessionExpired.code:
                 await self.database.execute(
                     "UPDATE auth_sessions SET status='expired' WHERE provider='douyin'"
@@ -559,7 +607,7 @@ class ArchiveRuntime:
         self._worker_tasks: list[asyncio.Task[None]] = []
         self.settings_store = SettingsStore(
             database,
-            defaults=RuntimeSettings(sync_interval_seconds=settings.sync_interval_seconds),
+            defaults=RuntimeSettings.from_env(settings),
         )
         self.runtime_settings = self.settings_store.defaults
         self.remote_sampler = RemoteCheckSampler(
@@ -589,16 +637,19 @@ class ArchiveRuntime:
         self._creator_backfill_task: asyncio.Task[int] | None = None
         self._probe_task: asyncio.Task[None] | None = None
         self._scheduler: Any = None
+        self._log_handler = None
 
     async def start(self) -> None:
         from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
+        self._log_handler = open_sync_log(self.settings.archive_root)
         await recover_interrupted_sync_runs(self.database)
         await self.jobs.recover_stale_running(older_than_seconds=0)
         await DownloadProgressRepository(self.database).backfill_parts(self.store)
         await start_browser_without_blocking_app(self.browser_coordinator)
         self.auth_service.on_authenticated = self._initial_sync
         self.runtime_settings = await self.settings_store.load()
+        self._apply_window(self.runtime_settings)
         self._refresh_watcher(self.runtime_settings)
         resize_workers(self.workers, self._worker_tasks, self._make_worker, self.runtime_settings.download_workers)
         self._probe_task = asyncio.create_task(self._probe_existing_media())
@@ -675,7 +726,11 @@ class ArchiveRuntime:
         )
         self._scheduler.start()
         if not in_quiet_hours(self.settings) and await self.auth_service.load_cookies():
-            await self.sync.trigger_sync(full_scan=False)
+            await daytime_job(self.settings, self._startup_sync, "startup-sync")()
+
+    async def _startup_sync(self) -> None:
+        previous = await self.database.fetchone("SELECT mode, status FROM sync_runs ORDER BY id DESC LIMIT 1")
+        await self.sync.trigger_sync(full_scan=bool(previous and previous["mode"] == "full" and previous["status"] == "paused"))
 
     async def stop(self) -> None:
         self.auth_service.on_authenticated = None
@@ -698,6 +753,7 @@ class ArchiveRuntime:
             with suppress(asyncio.CancelledError):
                 await self._probe_task
             self._probe_task = None
+        close_sync_log(self._log_handler)
         await self.sync.close()
         await self.http.aclose()
 
@@ -712,8 +768,26 @@ class ArchiveRuntime:
         self.runtime_settings = values
         if self._scheduler is not None and values.sync_interval_seconds != previous.sync_interval_seconds:
             reschedule_sync(self._scheduler, values.sync_interval_seconds)
+        if (values.quiet_hours_enabled, values.quiet_hours_start, values.quiet_hours_end) != (
+            previous.quiet_hours_enabled, previous.quiet_hours_start, previous.quiet_hours_end
+        ):
+            self._apply_window(values)
         self._refresh_watcher(values)
         resize_workers(self.workers, self._worker_tasks, self._make_worker, values.download_workers)
+
+    def _apply_window(self, values: RuntimeSettings) -> None:
+        # All scheduled wrappers reference this same Settings instance.
+        self.settings.quiet_hours_enabled = values.quiet_hours_enabled
+        self.settings.quiet_hours_start = values.quiet_hours_start
+        self.settings.quiet_hours_end = values.quiet_hours_end
+        if self._scheduler is not None:
+            self._scheduler.reschedule_job(
+                "daily-deep-sync", trigger="cron", **daytime_cron(self.settings, 3, 20)
+            )
+            self._scheduler.reschedule_job(
+                "weekly-full-sync", trigger="cron", day_of_week="sun",
+                **daytime_cron(self.settings, 4, 10)
+            )
 
     def _refresh_watcher(self, values: RuntimeSettings) -> None:
         self.notification_watcher.notifier = Notifier(values.notifications)
@@ -723,8 +797,10 @@ class ArchiveRuntime:
     async def trigger_sync(self, *, full_scan: bool) -> int:
         return await self.sync.trigger_sync(full_scan=full_scan)
 
-    async def trigger_creator_archive(self, creator_id: str) -> ArchiveBatch:
-        return await self.sync.trigger_creator_archive(creator_id)
+    async def trigger_creator_archive(
+        self, creator_id: str, *, full_scan: bool = True, rule: CreatorSubscription | None = None
+    ) -> ArchiveBatch:
+        return await self.sync.trigger_creator_archive(creator_id, full_scan=full_scan, rule=rule)
 
     async def check_item_availability(self, remote_id: str) -> str:
         return await self.sync.check_item_availability(remote_id)

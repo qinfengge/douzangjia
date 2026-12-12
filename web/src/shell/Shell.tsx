@@ -1,4 +1,5 @@
 import {
+  Rss,
   ArrowClockwise,
   Bell,
   CloudArrowDown,
@@ -64,7 +65,7 @@ export function Shell({ children }: { children: ReactNode }) {
   );
 }
 
-type Section = "home" | "works" | "creators" | "vanished" | "downloads" | "settings";
+type Section = "home" | "works" | "creators" | "subscriptions" | "vanished" | "downloads" | "settings";
 
 /** Which top-level section a route belongs to, so the pill nav highlights the right tab. */
 function sectionOf(route: Route): Section {
@@ -75,6 +76,8 @@ function sectionOf(route: Route): Section {
     case "creators":
     case "creator":
       return "creators";
+    case "subscriptions":
+      return "subscriptions";
     case "vanished":
       return "vanished";
     case "activity":
@@ -90,6 +93,7 @@ const SECTIONS: Array<{ id: Section; to: Route; label: string; icon: (size: numb
   { id: "home", to: { name: "home" }, label: t("首页"), icon: (size) => <House size={size} /> },
   { id: "works", to: { name: "library", filters: {} }, label: t("作品"), icon: (size) => <SquaresFour size={size} /> },
   { id: "creators", to: { name: "creators", query: "" }, label: t("博主"), icon: (size) => <Users size={size} /> },
+  { id: "subscriptions", to: { name: "subscriptions" }, label: t("订阅"), icon: (size) => <Rss size={size} /> },
   { id: "vanished", to: { name: "vanished" }, label: t("消失的博主"), icon: (size) => <Ghost size={size} /> },
   { id: "downloads", to: { name: "activity" }, label: t("下载"), icon: (size) => <CloudArrowDown size={size} /> },
   { id: "settings", to: { name: "settings" }, label: t("设置"), icon: (size) => <GearSix size={size} /> },
@@ -326,11 +330,11 @@ function TabBar({ route }: { route: Route }) {
   const { health } = useAppData();
   const alert = describeHealth(health).alert;
   const current = sectionOf(route);
-  const tabs = SECTIONS.filter((section) => section.id !== "vanished");
+  const tabs = SECTIONS.filter((section) => section.id !== "vanished" && section.id !== "subscriptions");
   return (
     <nav className="tabbar" aria-label={t("底部导航")}>
       {tabs.map((tab) => {
-        const active = current === tab.id || (tab.id === "creators" && current === "vanished");
+        const active = current === tab.id || (tab.id === "creators" && ["vanished", "subscriptions"].includes(current));
         return (
           <a key={tab.id} href={routeHref(tab.to)} aria-current={active ? "page" : undefined}>
             {tab.icon(22)}

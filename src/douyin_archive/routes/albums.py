@@ -72,7 +72,7 @@ def _not_found(code: str, message: str) -> JSONResponse:
 async def _album_payload(database, album_id: int) -> dict[str, Any] | None:
     row = await database.fetchone(
         "SELECT a.*, COUNT(ai.item_id) AS item_count, MAX(ai.added_at) AS last_added_at "
-        "FROM albums a LEFT JOIN album_items ai ON ai.album_id=a.id WHERE a.id=? GROUP BY a.id",
+        "FROM albums a LEFT JOIN album_items ai ON ai.album_id=a.id AND ai.item_id NOT IN (SELECT item_id FROM local_removals) WHERE a.id=? GROUP BY a.id",
         (album_id,),
     )
     if row is None:
@@ -80,7 +80,7 @@ async def _album_payload(database, album_id: int) -> dict[str, Any] | None:
     covers = await database.fetchall(
         "SELECT i.cover_url, (SELECT mf.id FROM media_files mf WHERE mf.item_id=i.remote_id "
         "AND mf.status='ready' ORDER BY mf.asset_index LIMIT 1) AS media_id "
-        "FROM album_items ai JOIN items i ON i.remote_id=ai.item_id WHERE ai.album_id=? "
+        "FROM album_items ai JOIN items i ON i.remote_id=ai.item_id WHERE ai.album_id=? AND ai.item_id NOT IN (SELECT item_id FROM local_removals) "
         "ORDER BY media_id IS NULL, ai.added_at DESC LIMIT 4",
         (album_id,),
     )

@@ -40,7 +40,7 @@ class RemoteCheckSampler:
         now = int(time.time()) if now is None else now
         rows = await self.db.fetchall(
             "SELECT i.remote_id FROM items i LEFT JOIN remote_checks rc ON rc.item_id=i.remote_id "
-            "WHERE rc.item_id IS NULL OR rc.checked_at IS NULL OR rc.checked_at < ? "
+            "WHERE i.remote_id NOT IN (SELECT item_id FROM local_removals) AND (rc.item_id IS NULL OR rc.checked_at IS NULL OR rc.checked_at < ?) "
             "ORDER BY rc.checked_at IS NOT NULL, rc.checked_at, i.first_seen_at DESC LIMIT ?",
             (now - RECHECK_AFTER_SECONDS, limit),
         )

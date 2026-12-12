@@ -19,6 +19,8 @@ from .library_repository import LibraryRepository
 from .provider.base import ProviderError, RemoteCollection
 from .remote_availability import RemoteAvailabilityService
 from .repositories import ArchiveRepository, JobRepository
+from .scheduler import QuietPause, check_window
+from .sync_log import metrics
 
 FULL_REPAIR_COOLDOWN_SECONDS = 6 * 60 * 60
 logger = logging.getLogger(__name__)
@@ -85,6 +87,7 @@ class SyncService:
             await self.library.ensure_account_sources()
             collections = await self.provider.list_collections()
             for collection in collections:
+                check_window()
                 await self.archive.upsert_collection(collection.remote_id, collection.name)
                 source_id = self.library.favorite_collection_source_id(collection.remote_id)
                 local_count = await self.archive.count_collection_items(collection.remote_id)
@@ -133,65 +136,69 @@ class SyncService:
                 async for page in self.provider.iter_collection_pages(
                     collection.remote_id, full_scan=scan_all
                 ):
-                    for item in page.items:
-                        if item.creator_id:
-                            await self.library.upsert_creator(
-                                CreatorRecord(
-                                    remote_id=item.creator_id,
-                                    nickname=item.author_name,
-                                    unique_id=item.creator_unique_id,
-                                    avatar_url=item.creator_avatar_url,
-                                    follower_count=item.creator_follower_count,
-                                    post_count=item.creator_post_count,
+                    async with self.db.transaction(immediate=True):
+                        for item in page.items:
+                            if item.creator_id:
+                                await self.library.upsert_creator(
+                                    CreatorRecord(
+                                        remote_id=item.creator_id,
+                                        nickname=item.author_name,
+                                        unique_id=item.creator_unique_id,
+                                        avatar_url=item.creator_avatar_url,
+                                        follower_count=item.creator_follower_count,
+                                        post_count=item.creator_post_count,
+                                    )
                                 )
+                        await self.archive.save_discovery_page(collection.remote_id, page.items)
+                        discovered += len(page.items)
+                        for item in page.items:
+                            payload = asdict(item)
+                            await self.remote_availability.record(item.remote_id, "OK")
+                            await self.library.link_source_item(
+                                source_id,
+                                item.remote_id,
+                                (
+                                    f"{item.published_at:020d}"
+                                    if item.published_at is not None
+                                    else f"{int(time.time()):020d}"
+                                ),
+                                payload,
                             )
-                    await self.archive.save_discovery_page(collection.remote_id, page.items)
-                    discovered += len(page.items)
-                    for item in page.items:
-                        await self.remote_availability.record(item.remote_id, "OK")
-                        await self.library.link_source_item(
+                            await self.jobs.refresh_links(item.remote_id, payload)
+                            if source_policy is not None and source_policy.enabled and item.assets:
+                                existing = await self.jobs.get_by_key("download", item.remote_id)
+                                queued = await self.download_policy.record_intent(
+                                    item.remote_id, "source", source_id, payload
+                                )
+                                if existing is None and queued is not None:
+                                    enqueued += 1
+                        last_cursor = page.next_cursor
+                        await self.library.save_checkpoint(
                             source_id,
-                            item.remote_id,
-                            (
-                                f"{item.published_at:020d}"
-                                if item.published_at is not None
-                                else f"{int(time.time()):020d}"
-                            ),
-                            asdict(item),
+                            cursor=page.next_cursor,
+                            page_index=page_index,
+                            discovered_count=discovered,
+                            stop_reason=None if page.has_more else "remote_end",
                         )
-                        await self.jobs.refresh_links(item.remote_id, asdict(item))
-                        if source_policy is not None and source_policy.enabled:
-                            existing = await self.jobs.get_by_key("download", item.remote_id)
-                            await self.download_policy.record_intent(
-                                item.remote_id, "source", source_id, asdict(item)
-                            )
-                            if existing is None:
-                                enqueued += 1
-                    last_cursor = page.next_cursor
-                    await self.library.save_checkpoint(
-                        source_id,
-                        cursor=page.next_cursor,
-                        page_index=page_index,
-                        discovered_count=discovered,
-                        stop_reason=None if page.has_more else "remote_end",
-                    )
-                    page_index += 1
-                    await self.db.execute(
-                        "UPDATE sync_runs SET discovered_count=?, enqueued_count=?, "
-                        "cursor_json=? WHERE id=?",
-                        (
-                            discovered,
-                            enqueued,
-                            json.dumps(
-                                {
-                                    "collectionId": collection.remote_id,
-                                    "cursor": page.next_cursor,
-                                },
-                                separators=(",", ":"),
+                        page_index += 1
+                        await self.db.execute(
+                            "UPDATE sync_runs SET discovered_count=?, enqueued_count=?, "
+                            "cursor_json=? WHERE id=?",
+                            (
+                                discovered,
+                                enqueued,
+                                json.dumps(
+                                    {
+                                        "collectionId": collection.remote_id,
+                                        "cursor": page.next_cursor,
+                                    },
+                                    separators=(",", ":"),
+                                ),
+                                run_id,
                             ),
-                            run_id,
-                        ),
-                    )
+                        )
+                    metrics.info("run=%d source=collection page=%d count=%d", run_id, page_index, len(page.items))
+                    check_window()
                 integrity = await self.library.source_integrity(source_id)
                 source_complete = bool(
                     integrity is not None
@@ -224,6 +231,7 @@ class SyncService:
             supported_account_sources = getattr(self.provider, "supported_account_sources", None)
             if callable(supported_account_sources):
                 for source_kind in await self._scan_order(supported_account_sources(), full_scan):
+                    check_window()
                     source_row = await self.db.fetchone(
                         "SELECT id, name, last_full_scan_at, last_incremental_scan_at "
                         "FROM library_sources WHERE kind=? AND remote_id='self'",
@@ -263,86 +271,90 @@ class SyncService:
                     async for page in self.provider.iter_account_pages(
                         source_kind, full_scan=scan_all
                     ):
-                        for item in page.items:
-                            source_seen_ids.add(item.remote_id)
-                            if item.creator_id:
-                                await self.library.upsert_creator(
-                                    CreatorRecord(
-                                        remote_id=item.creator_id,
-                                        nickname=item.author_name,
-                                        unique_id=item.creator_unique_id,
-                                        avatar_url=item.creator_avatar_url,
-                                        follower_count=item.creator_follower_count,
-                                        post_count=item.creator_post_count,
+                        async with self.db.transaction(immediate=True):
+                            for item in page.items:
+                                source_seen_ids.add(item.remote_id)
+                                if item.creator_id:
+                                    await self.library.upsert_creator(
+                                        CreatorRecord(
+                                            remote_id=item.creator_id,
+                                            nickname=item.author_name,
+                                            unique_id=item.creator_unique_id,
+                                            avatar_url=item.creator_avatar_url,
+                                            follower_count=item.creator_follower_count,
+                                            post_count=item.creator_post_count,
+                                        )
                                     )
-                                )
-                            await self.archive.upsert_item(
-                                remote_id=item.remote_id,
-                                author_name=item.author_name,
-                                description=item.description,
-                                item_type=item.item_type,
-                                published_at=item.published_at,
-                                creator_id=item.creator_id,
-                                cover_url=item.cover_url,
-                                duration_ms=item.duration_ms,
-                                statistics=item.statistics,
-                                source_url=item.source_url,
-                                metadata={
-                                    "hashtags": list(item.hashtags),
-                                    "music": item.music,
-                                    "width": item.width,
-                                    "height": item.height,
-                                },
-                            )
-                            await self.remote_availability.record(item.remote_id, "OK")
-                            await self.library.link_source_item(
-                                source.id,
-                                item.remote_id,
-                                (
-                                    f"{item.published_at:020d}"
-                                    if item.published_at is not None
-                                    else f"{int(time.time()):020d}"
-                                ),
-                                asdict(item),
-                            )
-                            await self.jobs.refresh_links(item.remote_id, asdict(item))
-                            if source_policy is not None and source_policy.enabled:
-                                existing = await self.jobs.get_by_key("download", item.remote_id)
-                                await self.download_policy.record_intent(
-                                    item.remote_id,
-                                    "source",
-                                    source.id,
-                                    asdict(item),
-                                )
-                                if existing is None:
-                                    enqueued += 1
-                        source_discovered += len(page.items)
-                        discovered += len(page.items)
-                        last_cursor = page.next_cursor
-                        await self.library.save_checkpoint(
-                            source.id,
-                            cursor=page.next_cursor,
-                            page_index=page_index,
-                            discovered_count=source_discovered,
-                            stop_reason=None if page.has_more else "remote_end",
-                        )
-                        page_index += 1
-                        await self.db.execute(
-                            "UPDATE sync_runs SET discovered_count=?, enqueued_count=?, "
-                            "cursor_json=? WHERE id=?",
-                            (
-                                discovered,
-                                enqueued,
-                                json.dumps(
-                                    {
-                                        "sourceId": source.id,
-                                        "cursor": page.next_cursor,
+                                await self.archive.upsert_item(
+                                    remote_id=item.remote_id,
+                                    author_name=item.author_name,
+                                    description=item.description,
+                                    item_type=item.item_type,
+                                    published_at=item.published_at,
+                                    creator_id=item.creator_id,
+                                    cover_url=item.cover_url,
+                                    duration_ms=item.duration_ms,
+                                    statistics=item.statistics,
+                                    source_url=item.source_url,
+                                    metadata={
+                                        "hashtags": list(item.hashtags),
+                                        "music": item.music,
+                                        "width": item.width,
+                                        "height": item.height,
                                     },
-                                    separators=(",", ":"),
+                                )
+                                payload = asdict(item)
+                                await self.remote_availability.record(item.remote_id, "OK")
+                                await self.library.link_source_item(
+                                    source.id,
+                                    item.remote_id,
+                                    (
+                                        f"{item.published_at:020d}"
+                                        if item.published_at is not None
+                                        else f"{int(time.time()):020d}"
+                                    ),
+                                    payload,
+                                )
+                                await self.jobs.refresh_links(item.remote_id, payload)
+                                if source_policy is not None and source_policy.enabled and item.assets:
+                                    existing = await self.jobs.get_by_key("download", item.remote_id)
+                                    queued = await self.download_policy.record_intent(
+                                        item.remote_id,
+                                        "source",
+                                        source.id,
+                                        payload,
+                                    )
+                                    if existing is None and queued is not None:
+                                        enqueued += 1
+                            source_discovered += len(page.items)
+                            discovered += len(page.items)
+                            last_cursor = page.next_cursor
+                            await self.library.save_checkpoint(
+                                source.id,
+                                cursor=page.next_cursor,
+                                page_index=page_index,
+                                discovered_count=source_discovered,
+                                stop_reason=None if page.has_more else "remote_end",
+                            )
+                            page_index += 1
+                            await self.db.execute(
+                                "UPDATE sync_runs SET discovered_count=?, enqueued_count=?, "
+                                "cursor_json=? WHERE id=?",
+                                (
+                                    discovered,
+                                    enqueued,
+                                    json.dumps(
+                                        {
+                                            "sourceId": source.id,
+                                            "cursor": page.next_cursor,
+                                        },
+                                        separators=(",", ":"),
+                                    ),
+                                    run_id,
                                 ),
-                                run_id,
-                            ),
-                        )
+                            )
+                        metrics.info("run=%d source=%s page=%d", run_id, source_kind, page_index)
+                        check_window()
                     if scan_all:
                         await self.library.reconcile_source_items(source.id, source_seen_ids)
                     await self.library.upsert_source(
@@ -363,6 +375,7 @@ class SyncService:
             )
             if callable(supported_entity_sources):
                 for source_kind in await self._scan_order(supported_entity_sources(), full_scan):
+                    check_window()
                     source_row = await self.db.fetchone(
                         "SELECT id, name, last_full_scan_at, last_incremental_scan_at "
                         "FROM library_sources WHERE kind=? AND remote_id='self'",
@@ -400,47 +413,50 @@ class SyncService:
                     async for page in self.provider.iter_account_entity_pages(
                         source_kind, full_scan=scan_all
                     ):
-                        for entity in page.entities:
-                            source_seen_ids.add(entity.remote_id)
-                            await self.library.upsert_source_entity(
-                                SourceEntityRecord(
-                                    source_id=source.id,
-                                    remote_id=entity.remote_id,
-                                    entity_type=entity.entity_type,
-                                    title=entity.title,
-                                    subtitle=entity.subtitle,
-                                    cover_url=entity.cover_url,
-                                    source_url=entity.source_url,
-                                    remote_order=entity.remote_order,
-                                    metadata=entity.metadata,
+                        async with self.db.transaction(immediate=True):
+                            for entity in page.entities:
+                                source_seen_ids.add(entity.remote_id)
+                                await self.library.upsert_source_entity(
+                                    SourceEntityRecord(
+                                        source_id=source.id,
+                                        remote_id=entity.remote_id,
+                                        entity_type=entity.entity_type,
+                                        title=entity.title,
+                                        subtitle=entity.subtitle,
+                                        cover_url=entity.cover_url,
+                                        source_url=entity.source_url,
+                                        remote_order=entity.remote_order,
+                                        metadata=entity.metadata,
+                                    )
                                 )
+                            discovered += len(page.entities)
+                            last_cursor = page.next_cursor
+                            await self.library.save_checkpoint(
+                                source.id,
+                                cursor=page.next_cursor,
+                                page_index=page_index,
+                                discovered_count=len(source_seen_ids),
+                                stop_reason=None if page.has_more else "remote_end",
                             )
-                        discovered += len(page.entities)
-                        last_cursor = page.next_cursor
-                        await self.library.save_checkpoint(
-                            source.id,
-                            cursor=page.next_cursor,
-                            page_index=page_index,
-                            discovered_count=len(source_seen_ids),
-                            stop_reason=None if page.has_more else "remote_end",
-                        )
-                        page_index += 1
-                        await self.db.execute(
-                            "UPDATE sync_runs SET discovered_count=?, enqueued_count=?, "
-                            "cursor_json=? WHERE id=?",
-                            (
-                                discovered,
-                                enqueued,
-                                json.dumps(
-                                    {
-                                        "sourceId": source.id,
-                                        "cursor": page.next_cursor,
-                                    },
-                                    separators=(",", ":"),
+                            page_index += 1
+                            await self.db.execute(
+                                "UPDATE sync_runs SET discovered_count=?, enqueued_count=?, "
+                                "cursor_json=? WHERE id=?",
+                                (
+                                    discovered,
+                                    enqueued,
+                                    json.dumps(
+                                        {
+                                            "sourceId": source.id,
+                                            "cursor": page.next_cursor,
+                                        },
+                                        separators=(",", ":"),
+                                    ),
+                                    run_id,
                                 ),
-                                run_id,
-                            ),
-                        )
+                            )
+                        metrics.info("run=%d source=%s page=%d", run_id, source_kind, page_index)
+                        check_window()
                     if scan_all:
                         await self.library.reconcile_source_entities(source.id, source_seen_ids)
                     await self.library.upsert_source(
@@ -456,6 +472,16 @@ class SyncService:
                             error_code="COUNT_UNKNOWN",
                         )
                     )
+        except QuietPause:
+            await self.db.execute(
+                "UPDATE library_sources SET sync_status='incomplete', last_full_scan_at=NULL, "
+                "error_code='QUIET_HOURS' WHERE sync_status='running'"
+            )
+            await self.db.execute(
+                "UPDATE sync_runs SET phase='finished', status='paused', error_code='QUIET_HOURS', "
+                "finished_at=? WHERE id=?", (int(time.time()), run_id)
+            )
+            return SyncResult(run_id, "paused", discovered, enqueued, "QUIET_HOURS")
         except ProviderError as error:
             # Only the code reaches sync_runs; without this line an unattended
             # NAS keeps no trace of which step tripped the provider.

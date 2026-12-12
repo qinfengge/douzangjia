@@ -1,7 +1,7 @@
-import { CloudArrowDown, Export, FolderPlus, Hash, Star, X } from "@phosphor-icons/react";
+import { CloudArrowDown, Export, FolderPlus, Hash, Star, Trash, X } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 
-import { EXPORT_SELECTION_LIMIT, archiveSelection, bulkStar, exportUrl, type FeedItem } from "../app/api";
+import { EXPORT_SELECTION_LIMIT, archiveSelection, bulkStar, moveToTrash, exportUrl, type FeedItem } from "../app/api";
 import { useAppData } from "../app/appDataContext";
 import { Spinner } from "../ui/primitives";
 import { AlbumPicker, BulkTagPicker } from "./Organize";
@@ -12,18 +12,20 @@ export function SelectionBar({
   selected,
   onSelectAll,
   onClear,
+  onRemoved,
   onItemsPatched,
 }: {
   items: FeedItem[];
   selected: Set<string>;
   onSelectAll: () => void;
   onClear: () => void;
+  onRemoved?: () => void;
   onItemsPatched: (ids: string[], patch: Partial<FeedItem>) => void;
 }) {
   const { toast } = useAppData();
   const [albumOpen, setAlbumOpen] = useState(false);
   const [tagOpen, setTagOpen] = useState(false);
-  const [busy, setBusy] = useState<"star" | "download" | null>(null);
+  const [busy, setBusy] = useState<"star" | "download" | "remove" | null>(null);
   const ids = [...selected];
   const chosen = items.filter((item) => selected.has(item.awemeId));
   const allStarred = chosen.length > 0 && chosen.every((item) => item.starred);
@@ -136,6 +138,20 @@ export function SelectionBar({
         {busy === "download" ? <Spinner size={14} /> : <CloudArrowDown size={15} weight="bold" />}
         存到 NAS{notOnNas ? ` (${notOnNas})` : ""}
       </button>
+      <button type="button" className="btn btn-secondary btn-sm nas-danger" disabled={!ids.length || busy !== null} onClick={async () => {
+        if (!window.confirm(t("将 {n} 个作品从所有本地来源移到回收站？文件保留，自动下载暂停，不影响抖音。", { n: ids.length }))) return;
+        setBusy("remove");
+        try {
+          const result = await moveToTrash({ itemIds: ids });
+          toast(t("已移到回收站，共 {n} 个作品", { n: result.removed }));
+          onClear();
+          onRemoved?.();
+        } catch (error) {
+          toast(error instanceof Error ? error.message : t("操作失败"));
+        } finally {
+          setBusy(null);
+        }
+      }}><Trash size={15} />{t("移除")}</button>
       <button type="button" className="icon-btn" aria-label={t("退出选择")} onClick={onClear}>
         <X size={18} weight="bold" />
       </button>
