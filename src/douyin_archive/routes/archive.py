@@ -18,6 +18,7 @@ from ..archive_service import (
     ArchiveService,
     ArchiveTargetNotFound,
 )
+from ..creator_archive import creator_identity, preserved_identity, serialize_snapshot
 from ..integrity import ArchiveVerifier
 from ..repositories import JobRepository
 
@@ -395,20 +396,27 @@ async def _subscription(database, creator_id):
 async def list_subscriptions(request: Request):
     database = request.app.state.database
     creators = await database.fetchall(
-        "SELECT s.creator_id, c.nickname FROM creator_subscriptions s "
+        "SELECT c.remote_id, c.nickname, c.unique_id, c.avatar_url, c.archive_status "
+        "FROM creator_subscriptions s "
         "JOIN creators c ON c.remote_id=s.creator_id ORDER BY s.created_at DESC, s.creator_id"
     )
     result = []
     for creator in creators:
-        key = creator["creator_id"]
+        key = creator["remote_id"]
+        preserved = None
+        if creator["archive_status"] != "active":
+            preserved = await preserved_identity(database, key)
         history = await database.fetchall(
             "SELECT id,status,created_at AS createdAt,discovered_count AS discoveredCount,"
             "completed_count AS completedCount,failed_count AS failedCount,error_code AS errorCode "
             "FROM archive_batches WHERE kind='creator' AND target_id=? ORDER BY id DESC LIMIT 5",
             (key,),
         )
-        result.append({**await _subscription(database, key), "nickname": creator["nickname"],
-                       "history": [dict(row) for row in history]})
+        result.append({
+            **await _subscription(database, key),
+            **creator_identity(creator, serialize_snapshot(preserved) if preserved else None),
+            "history": [dict(row) for row in history],
+        })
     return {"items": result}
 
 

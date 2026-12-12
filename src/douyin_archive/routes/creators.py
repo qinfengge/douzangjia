@@ -10,6 +10,7 @@ from ..avatars import AvatarCache, avatar_route
 from ..creator_archive import (
     ARCHIVE_STATUSES,
     CreatorMediaStore,
+    creator_identity,
     preserved_identity,
     serialize_snapshot,
 )
@@ -48,17 +49,11 @@ def _serialize_creator(row, preserved=None) -> dict[str, object]:
             "lastErrorCode": row["subscription_error_code"],
         }
     status = row["archive_status"]
-    archived = status != "active"
     current_avatar = avatar_route(str(row["remote_id"]), row["avatar_url"])
     kept = serialize_snapshot(preserved) if preserved is not None else None
-    # Once Douyin has rewritten the profile, show the creator as they were.
-    use_kept = archived and kept is not None
     return {
         "id": row["remote_id"],
-        # Without a chosen name on record, Douyin's "该用户已注销" is not who they were.
-        "nickname": kept["nickname"] if use_kept else ("原名未知" if archived else row["nickname"]),
-        "uniqueId": (kept["uniqueId"] or row["unique_id"]) if use_kept else row["unique_id"],
-        "avatarUrl": (kept["avatarUrl"] or current_avatar) if use_kept else current_avatar,
+        **creator_identity(row, kept),
         "followerCount": row["follower_count"],
         "postCount": row["post_count"],
         "knownItemCount": int(row["known_item_count"]),

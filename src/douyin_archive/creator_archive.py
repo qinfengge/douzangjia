@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from .avatars import avatar_route
 from .db import Database
 from .library_models import CreatorRecord
 from .library_scope import library_item_sql
@@ -565,6 +566,23 @@ async def _store_profile(database: Database, record: CreatorRecord) -> None:
     await LibraryRepository(database).upsert_creator(record, source="profile")
 
 
+def creator_identity(row: Any, kept: dict[str, object] | None) -> dict[str, object]:
+    """Display the same identity in the creator library and subscription manager."""
+    archived = row["archive_status"] != ACTIVE
+    avatar = avatar_route(str(row["remote_id"]), row["avatar_url"])
+    if archived and kept is not None:
+        return {
+            "nickname": kept["nickname"],
+            "uniqueId": kept["uniqueId"] or row["unique_id"],
+            "avatarUrl": kept["avatarUrl"] or avatar,
+        }
+    return {
+        "nickname": "原名未知" if archived else row["nickname"],
+        "uniqueId": row["unique_id"],
+        "avatarUrl": avatar,
+    }
+
+
 def serialize_snapshot(row: Any) -> dict[str, object]:
     creator_id, snapshot_id = str(row["creator_id"]), int(row["id"])
     return {
@@ -612,6 +630,7 @@ __all__ = [
     "backfill_snapshots",
     "classify_profile",
     "creator_from_profile",
+    "creator_identity",
     "degraded_kind",
     "preserved_identity",
     "probe_from_payload",

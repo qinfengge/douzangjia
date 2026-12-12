@@ -60,6 +60,45 @@ def test_subscription_rules_roundtrip_and_no_implicit_replacement(client):
     assert len(client.get(url).json()["items"]) == 1
 
 
+def test_subscription_shares_creator_identity_and_keeps_unknown_profiles(client, tmp_path):
+    url = "/api/creator-subscriptions"
+    with closing(sqlite3.connect(tmp_path / "data/archive.sqlite3")) as conn:
+        conn.execute(
+            "UPDATE creators SET unique_id='travel-id', avatar_url='https://cdn.test/avatar.jpg' "
+            "WHERE remote_id='creator-1'"
+        )
+        conn.commit()
+    payload = {"profiles": ["creator-1", "creator-2"], "enabled": True}
+    assert client.post(url, headers=mutation_headers(client), json=payload).is_success
+    rows = {row["creatorId"]: row for row in client.get(url).json()["items"]}
+    profile = client.get("/api/creators/creator-1").json()
+    assert rows["creator-1"]["avatarUrl"] == profile["avatarUrl"] == "/api/creators/creator-1/avatar"
+    assert rows["creator-1"]["uniqueId"] == "travel-id"
+    assert rows["creator-2"]["avatarUrl"] is None
+    assert rows["creator-2"]["nickname"] == "creator-2"
+
+
+def test_subscription_uses_preserved_avatar_for_closed_account(client, tmp_path):
+    url = "/api/creator-subscriptions"
+    payload = {"profiles": ["creator-1"], "enabled": True}
+    assert client.post(url, headers=mutation_headers(client), json=payload).is_success
+    with closing(sqlite3.connect(tmp_path / "data/archive.sqlite3")) as conn:
+        conn.execute(
+            "UPDATE creators SET archive_status='deactivated', nickname='该用户已注销' "
+            "WHERE remote_id='creator-1'"
+        )
+        snapshot = conn.execute(
+            "INSERT INTO creator_snapshots (creator_id,fingerprint,nickname,avatar_path,source,"
+            "first_seen_at,last_seen_at) VALUES ('creator-1','saved','曾经的名字',"
+            "'cache/creators/saved.jpg','sync',1,1)"
+        ).lastrowid
+        conn.commit()
+    row = client.get(url).json()["items"][0]
+    assert row["nickname"] == "曾经的名字"
+    assert row["avatarUrl"] == f"/api/creators/creator-1/snapshots/{snapshot}/avatar"
+    assert row["avatarUrl"] == client.get("/api/creators/creator-1").json()["avatarUrl"]
+
+
 def test_local_trash_blocks_requeue_repair_and_restores(client, tmp_path):
     headers = mutation_headers(client)
     path = tmp_path / "data/archive.sqlite3"

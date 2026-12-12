@@ -865,9 +865,8 @@ export type SyncRule = Pick<CreatorSubscription, "enabled" | "scanIntervalSecond
   maxItems: number | null;
   priority: number;
 };
-export type SubscriptionRow = SyncRule & CreatorSubscription & {
+export type SubscriptionRow = SyncRule & CreatorSubscription & Pick<Creator, "nickname" | "uniqueId" | "avatarUrl"> & {
   creatorId: string;
-  nickname: string;
   history: { id: number; status: string; createdAt: number; discoveredCount: number; completedCount: number; failedCount: number; errorCode: string | null }[];
 };
 const subscriptions = "/api/creator-subscriptions";
