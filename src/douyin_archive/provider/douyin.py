@@ -1106,6 +1106,10 @@ class PlaywrightDouyinSource:
             while len(pending) >= 20:
                 yield pending[:20]
                 del pending[:20]
+            # The response callback can run while a yielded batch is being
+            # persisted. Consume its IDs before honoring its final-page flag.
+            if self._response_ids:
+                continue
             if stable_rounds >= (10 if self._more else 3):
                 if self._more:
                     raise ProviderChanged("Work list stopped before its last page")

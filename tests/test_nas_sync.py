@@ -246,3 +246,15 @@ def test_quiet_settings_api(client):
         == 400
     )
     assert client.get("/api/settings").json()["values"].items() >= values.items()
+
+
+async def test_final_response_during_page_write_is_not_lost():
+    source = PlaywrightDouyinSource(FakeCoordinator())
+    source._begin_discovery("/aweme/v1/web/aweme/favorite")
+    source._response_ids.update(dict.fromkeys(str(n) for n in range(20)))
+    source._more = True
+    pages = source._iter_visible_item_id_batches(known_ids=None, full_scan=True)
+    assert len(await anext(pages)) == 20
+    source._response_ids["999"] = None
+    source._more = False
+    assert [page async for page in pages] == [["999"]]
