@@ -1,4 +1,5 @@
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,7 @@ from douyin_archive.config import Settings
 from douyin_archive.db import Database
 from douyin_archive.provider.base import RateLimited
 from douyin_archive.repositories import JobRepository
-from douyin_archive.scheduler import configure_scheduler
+from douyin_archive.scheduler import configure_scheduler, daytime_job, in_quiet_hours
 from douyin_archive.worker import Worker
 
 
@@ -162,3 +163,46 @@ async def test_restart_recovers_stale_running_job(jobs: JobRepository) -> None:
     assert updated is not None
     assert updated.status == "retry"
     assert updated.last_error_code == "WORKER_RESTARTED"
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "hour", "expected"),
+    [
+        ("00:00", "08:00", 0, True),
+        ("00:00", "08:00", 8, False),
+        ("23:00", "07:00", 23, True),
+        ("23:00", "07:00", 6, True),
+        ("23:00", "07:00", 7, False),
+        ("08:00", "08:00", 8, False),
+    ],
+)
+def test_quiet_hours_boundaries(tmp_path, master_key, start, end, hour, expected):
+    settings = Settings(
+        archive_root=tmp_path, master_key=master_key,
+        quiet_hours_enabled=True, quiet_hours_start=start, quiet_hours_end=end,
+    )
+    assert in_quiet_hours(settings, datetime(2026, 1, 1, hour)) is expected
+
+
+async def test_quiet_hours_skip_network_jobs_but_keep_local_telemetry(
+    tmp_path, master_key, monkeypatch
+):
+    settings = Settings(
+        archive_root=tmp_path, master_key=master_key, quiet_hours_enabled=True,
+    )
+    scheduler = FakeScheduler()
+    configure_scheduler(scheduler, FakeSyncService(), settings, telemetry=FakeTelemetry())
+    daily = next(job for job in scheduler.jobs if job[2]["id"] == "daily-deep-sync")
+    assert (daily[2]["hour"], daily[2]["minute"]) == (8, 0)
+    calls = []
+
+    async def network():
+        calls.append("network")
+
+    job = daytime_job(settings, network, "test")
+    monkeypatch.setattr("douyin_archive.scheduler.in_quiet_hours", lambda _: True)
+    await job()
+    assert calls == []
+    monkeypatch.setattr("douyin_archive.scheduler.in_quiet_hours", lambda _: False)
+    await job()
+    assert calls == ["network"]

@@ -55,7 +55,7 @@ from .remote_sampler import RUN_EVERY_SECONDS, RemoteCheckSampler
 from .repositories import ArchiveRepository, DownloadProgressRepository, JobRepository
 from .review import CHECK_EVERY_SECONDS as REVIEW_EVERY_SECONDS
 from .review import CollectionReview
-from .scheduler import configure_scheduler, reschedule_sync
+from .scheduler import configure_scheduler, daytime_job, in_quiet_hours, reschedule_sync
 from .settings_store import RuntimeSettings, SettingsStore
 from .sidecars import RUN_EVERY_SECONDS as SIDECAR_EVERY_SECONDS
 from .sidecars import SidecarWriter
@@ -614,7 +614,7 @@ class ArchiveRuntime:
             sync_interval_seconds=self.runtime_settings.sync_interval_seconds,
         )
         self._scheduler.add_job(
-            self.notification_watcher.check,
+            daytime_job(self.settings, self.notification_watcher.check, "notification-watch"),
             "interval",
             seconds=60,
             id="notification-watch",
@@ -623,7 +623,7 @@ class ArchiveRuntime:
             replace_existing=True,
         )
         self._scheduler.add_job(
-            self.remote_sampler.run_batch,
+            daytime_job(self.settings, self.remote_sampler.run_batch, "remote-check-sampler"),
             "interval",
             seconds=RUN_EVERY_SECONDS,
             id="remote-check-sampler",
@@ -632,7 +632,7 @@ class ArchiveRuntime:
             replace_existing=True,
         )
         self._scheduler.add_job(
-            self.media_url_refresher.run_batch,
+            daytime_job(self.settings, self.media_url_refresher.run_batch, "media-url-refresh"),
             "interval",
             seconds=MEDIA_REFRESH_EVERY_SECONDS,
             id="media-url-refresh",
@@ -650,6 +650,11 @@ class ArchiveRuntime:
             (self.sidecars.run_batch, SIDECAR_EVERY_SECONDS, "media-server-sidecars"),
             (self.review.run_tick, REVIEW_EVERY_SECONDS, "collection-review"),
         ):
+            if job_id in {
+                "creator-status-check", "creator-media-preserve",
+                "creator-catalog-scan", "item-cover-preserve",
+            }:
+                job = daytime_job(self.settings, job, job_id)
             self._scheduler.add_job(
                 job,
                 "interval",
@@ -660,7 +665,7 @@ class ArchiveRuntime:
                 replace_existing=True,
             )
         self._scheduler.add_job(
-            self.poster_warmer.run_batch,
+            daytime_job(self.settings, self.poster_warmer.run_batch, "poster-warmup"),
             "interval",
             seconds=WARM_EVERY_SECONDS,
             id="poster-warmup",
@@ -669,7 +674,7 @@ class ArchiveRuntime:
             replace_existing=True,
         )
         self._scheduler.start()
-        if await self.auth_service.load_cookies():
+        if not in_quiet_hours(self.settings) and await self.auth_service.load_cookies():
             await self.sync.trigger_sync(full_scan=False)
 
     async def stop(self) -> None:

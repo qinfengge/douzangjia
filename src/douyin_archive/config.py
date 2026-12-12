@@ -31,6 +31,9 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("APP_PORT", "PORT", "port"),
     )
     sync_interval_seconds: int = Field(default=300, ge=60)
+    quiet_hours_enabled: bool = False
+    quiet_hours_start: str = Field(default="00:00", pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    quiet_hours_end: str = Field(default="08:00", pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
     # A discovery run that outlives this is abandoned and the browser relaunched.
     sync_run_timeout_seconds: int = Field(default=90 * 60, ge=300)
     session_ttl_seconds: int = Field(default=30 * 24 * 60 * 60, ge=300)
