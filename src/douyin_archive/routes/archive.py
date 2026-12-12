@@ -257,6 +257,14 @@ async def archive_progress(request: Request):
     return snapshot
 
 
+@router.post("/archive/skip-downloads")
+async def skip_downloads(body: SelectionRequest, request: Request):
+    state = request.app.state
+    skipped = await ArchiveProgressService(state.database).skip_downloads(body.item_ids)
+    state.archive_progress_cache = None
+    return {"skipped": skipped}
+
+
 @router.post("/archive/retry-failed")
 async def retry_failed(request: Request):
     request.app.state.archive_progress_cache = None

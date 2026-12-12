@@ -131,6 +131,14 @@ it("asks for the next page before reaching the end", () => {
   expect(onLoadMore).toHaveBeenCalled();
 });
 
+it("streams a skipped work without restarting its download", () => {
+  const skipped = makeItem({ awemeId: "7000000000000000123", media: [],
+    local: { state: "skipped", readyAssets: 0, totalAssets: 1, downloadedBytes: 0, totalBytes: null } });
+  renderPlayer({ items: [skipped], index: 0 });
+  expect(screen.getByText("仅在线播放 · 已跳过下载")).toBeInTheDocument();
+  expect(api.archiveItem).not.toHaveBeenCalledWith(skipped.awemeId);
+});
+
 it("plays an item that is not on the NAS yet from Douyin and saves it", async () => {
   const failed = makeItem({ awemeId: "7000000000000000104", media: [], local: { state: "failed", readyAssets: 0, totalAssets: 1, downloadedBytes: 0, totalBytes: null } });
   const { onItemPatch } = renderPlayer({ items: [failed], index: 0 });

@@ -29,10 +29,11 @@ def search_clause(term: str, *, alias: str = "i") -> tuple[str, list[object], bo
             f"({alias}.description LIKE ? OR {alias}.author_name LIKE ? OR {alias}.remote_id LIKE ? "
             f"OR EXISTS (SELECT 1 FROM creators c WHERE c.remote_id={alias}.creator_id "
             "AND (c.nickname LIKE ? OR c.unique_id LIKE ?)) "
+            f"OR EXISTS (SELECT 1 FROM json_each({alias}.metadata_json, '$.hashtags') WHERE value LIKE ?) "
             f"OR EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id={alias}.remote_id AND it.tag LIKE ?) "
             f"OR EXISTS (SELECT 1 FROM item_notes n WHERE n.item_id={alias}.remote_id AND n.note LIKE ?))"
         )
-        params.extend([like] * 7)
+        params.extend([like] * 8)
     return " AND ".join(pieces), params, False
 
 

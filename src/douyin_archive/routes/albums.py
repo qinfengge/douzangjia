@@ -179,7 +179,12 @@ async def remove_album_items(album_id: int, body: ItemIds, request: Request):
 @router.get("/tags")
 async def list_tags(request: Request) -> dict[str, Any]:
     rows = await request.app.state.database.fetchall(
-        "SELECT tag, COUNT(*) AS item_count FROM item_tags GROUP BY tag ORDER BY item_count DESC, tag"
+        "SELECT tag, COUNT(*) AS item_count FROM ("
+        "SELECT item_id, tag FROM item_tags UNION "
+        "SELECT i.remote_id, topic.value FROM items i, json_each(i.metadata_json, '$.hashtags') topic "
+        "WHERE topic.type='text' AND topic.value<>''"
+        ") WHERE item_id NOT IN (SELECT item_id FROM local_removals) "
+        "GROUP BY tag ORDER BY item_count DESC, tag"
     )
     return {"items": [{"tag": row["tag"], "itemCount": row["item_count"]} for row in rows]}
 

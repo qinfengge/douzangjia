@@ -3075,6 +3075,19 @@ video {
   font-size: 12px;
 }
 
+.row-main .retry-time {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 10px;
+}
+
+@media (max-width: 580px) {
+  .row-side:has(.badge-warning + .btn) {
+    display: grid;
+    justify-items: end;
+  }
+}
+
 .row-main .progress {
   margin-top: 8px;
 }
@@ -3772,8 +3785,15 @@ video {
   border-top: 1px solid var(--line);
 }
 
+.download-failure-actions {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
 .download-failures-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -3802,10 +3822,14 @@ video {
 
 .download-failures li {
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
 }
 
 .download-failures li span {
+  display: block;
   overflow: hidden;
   font-size: 13px;
   text-overflow: ellipsis;

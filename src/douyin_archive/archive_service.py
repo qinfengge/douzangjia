@@ -22,6 +22,10 @@ class ArchivePayloadUnavailable(RuntimeError):
 
 
 QUEUE_CHUNK = 200
+_NOT_SKIPPED = (
+    "NOT EXISTS (SELECT 1 FROM download_jobs j WHERE j.kind='download' "
+    "AND j.remote_id=i.remote_id AND j.status='skipped')"
+)
 
 
 class ArchiveService:
@@ -91,7 +95,7 @@ class ArchiveService:
         row = await self.db.fetchone(
             "SELECT COUNT(*) AS missing FROM items i WHERE NOT EXISTS "
             "(SELECT 1 FROM media_files mf WHERE mf.item_id=i.remote_id AND mf.status='ready') "
-            f"AND {library_item_sql('i')}"
+            f"AND {_NOT_SKIPPED} AND {library_item_sql('i')}"
         )
         sizes = await self.db.fetchone(
             "SELECT COUNT(DISTINCT item_id) AS items, COALESCE(SUM(byte_size), 0) AS bytes "
@@ -123,7 +127,7 @@ class ArchiveService:
         rows = await self.db.fetchall(
             "SELECT remote_id FROM items i WHERE NOT EXISTS "
             "(SELECT 1 FROM media_files mf WHERE mf.item_id=i.remote_id AND mf.status='ready') "
-            f"AND {library_item_sql('i')} "
+            f"AND {_NOT_SKIPPED} AND {library_item_sql('i')} "
             "ORDER BY first_seen_at DESC, remote_id DESC"
         )
         return [str(row["remote_id"]) for row in rows]
@@ -170,6 +174,9 @@ class ArchiveService:
                 skipped += 1
                 continue
             job = await self.jobs.get_by_key("download", item_id)
+            if job and job.status == "skipped" and kind not in {"item", "selection"}:
+                skipped += 1
+                continue
             if job is None:
                 ready = await self.db.fetchone(
                     "SELECT 1 FROM media_files WHERE item_id=? AND status='ready' LIMIT 1",

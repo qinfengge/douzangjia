@@ -28,6 +28,7 @@ def _local_state(job_status: str | None, *, ready_assets: int, total_assets: int
     return {
         "running": "downloading",
         "retry": "retry",
+        "skipped": "skipped",
         "failed": "failed",
     }.get(job_status or "", "waiting")
 
@@ -331,8 +332,11 @@ async def feed(
         joins.append("JOIN album_items ai ON ai.item_id=i.remote_id AND ai.album_id=?")
         parameters.append(album_id)
     if tag:
-        conditions.append("EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id=i.remote_id AND it.tag=?)")
-        parameters.append(tag)
+        conditions.append(
+            "(EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id=i.remote_id AND it.tag=?) "
+            "OR EXISTS (SELECT 1 FROM json_each(i.metadata_json, '$.hashtags') WHERE value=?))"
+        )
+        parameters.extend((tag, tag))
     if remote:
         statuses = [value for value in remote.split(",") if value]
         placeholders = ",".join("?" for _ in statuses)

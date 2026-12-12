@@ -203,7 +203,7 @@ class ArchiveBatchRepository:
         elif rows and failed == len(rows) and completed == 0:
             status = "failed"
         elif all(
-            row["has_ready_media"] or row["job_status"] in ("completed", "failed", "cancelled")
+            row["has_ready_media"] or row["job_status"] in ("completed", "failed", "cancelled", "skipped")
             or (batch.kind == "creator" and row["job_status"] is None)
             for row in rows
         ):

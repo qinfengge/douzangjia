@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from ..models import MediaAsset, RemoteItem
+from ..topics import extract_topics
 from .base import RateLimited, RemoteCollection, RemotePage, SessionExpired
 
 SESSION_EXPIRED_CODES = {8, 1009}
@@ -197,16 +198,7 @@ def _normalize_item(record: dict[str, Any]) -> RemoteItem | None:
         )
         if (value := optional_int(raw_statistics.get(remote_key))) is not None
     }
-    text_extra = record.get("text_extra")
-    hashtags = (
-        tuple(
-            str(entry["hashtag_name"]).strip()
-            for entry in text_extra
-            if isinstance(entry, dict) and str(entry.get("hashtag_name", "")).strip()
-        )
-        if isinstance(text_extra, list)
-        else ()
-    )
+    hashtags = extract_topics(record, description)
     raw_music = record.get("music") if isinstance(record.get("music"), dict) else None
     music = None
     if raw_music is not None:

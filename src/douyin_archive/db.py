@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 import traceback
@@ -11,6 +12,8 @@ from sqlite3 import Row
 from typing import Any
 
 import aiosqlite
+
+from .topics import caption_topics
 
 CACHE_SIZE = -65536  # KiB, i.e. 64 MiB for the writer
 # Several readers so one slow query (the home totals take seconds on a busy NAS)
@@ -96,6 +99,12 @@ class Database:
             if row is not None:
                 continue
             script = migration.read_text(encoding="utf-8")
+            if migration.name == "029_caption_topics.sql":
+                await self.connection.create_function(
+                    "caption_topics", 1,
+                    lambda caption: json.dumps(caption_topics(caption), ensure_ascii=False),
+                    deterministic=True,
+                )
             await self.connection.executescript(script)
             await self.connection.execute(
                 "INSERT INTO schema_migrations(version, applied_at) "

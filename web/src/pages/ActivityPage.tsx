@@ -27,7 +27,7 @@ import { useArchiveProgress } from "../lib/useArchiveProgress";
 import { useDashboardStream } from "../lib/useDashboardStream";
 import { sourceLabel } from "../shell/sourceMeta";
 import { PageHeader, Progress, Spinner, Switch } from "../ui/primitives";
-import { DownloadProgress } from "./DownloadProgress";
+import { DownloadProgress, SkipDownloads } from "./DownloadProgress";
 import { IntegrityPanel } from "./IntegrityPanel";
 import { t } from "../i18n/t";
 
@@ -174,15 +174,17 @@ export function ActivityPage() {
                     <div key={job.id} className="row">
                       <div className="row-main">
                         <strong>{job.description || `@${job.author}`}</strong>
-                        <small>
-                          @{job.author}
-                          {errorSuffix(job.errorCode)}
-                          {job.status === "retry" ? t(" · 第 {n} 次尝试", { n: job.attempts }) : ""}
-                        </small>
+                        <small>@{job.author}{errorSuffix(job.errorCode)}</small>
+                        {job.status === "retry" && <small className="retry-time">
+                          <span>{t("已尝试 {n} 次", { n: job.attempts })}</span>
+                          <span>{job.nextAttemptAt > (snapshot?.generatedAt ?? 0)
+                            ? t("下次重试 {time}", { time: formatDateTime(job.nextAttemptAt) }) : t("等待空闲下载位")}</span>
+                        </small>}
                         {job.status === "running" ? <Progress value={percent} tone="info" label={t("下载进度")} /> : null}
                       </div>
                       <div className="row-side">
                         <span className={`badge ${status.tone}`}>{status.text}</span>
+                        {job.status === "retry" && <SkipDownloads ids={[job.remoteId]} />}
                         {job.status === "running" ? (
                           <div className="row-side-detail">
                             {formatBytes(job.downloadedBytes)} / {formatBytes(job.totalBytes)}

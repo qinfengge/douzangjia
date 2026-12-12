@@ -1,7 +1,7 @@
 import { ArrowClockwise, CaretRight, CloudArrowDown, Pause, Play, Stop, WarningCircle } from "@phosphor-icons/react";
 import { useState } from "react";
 
-import { controlArchiveBatch, linkRefusalNotice, plannedTotal, retryFailedDownloads, type ArchiveProgress, type ArchiveProgressItem } from "../app/api";
+import { controlArchiveBatch, linkRefusalNotice, plannedTotal, retryFailedDownloads, skipDownloads, type ArchiveProgress, type ArchiveProgressItem } from "../app/api";
 import { useAppData } from "../app/appDataContext";
 import { routeHref } from "../app/router";
 import { formatBytes, formatEta, formatInteger, formatSpeed } from "../lib/format";
@@ -65,7 +65,7 @@ function HomeActiveCard({ active }: { active: ActiveBatch }) {
       <div className="row-h">
         <span className="live">
           <i />
-          {paused ? t("已暂停") : t("正在下载")}
+          {paused ? t("已暂停") : active.waitingOnRetry ? t("等待重试") : t("正在下载")}
         </span>
         {labels ? <span className="tag" title={labels}>“{labels}”</span> : null}
         <span className="sp" />
@@ -107,7 +107,7 @@ function HomeActiveCard({ active }: { active: ActiveBatch }) {
         </div>
         <div>
           <span>{t("预计剩余")}</span>
-          <b className="num">{paused ? t("已暂停") : active.linkRefusal ? t("等抖音") : active.etaSeconds ? formatEta(active.etaSeconds) : t("估算中")}</b>
+          <b className="num">{paused ? t("已暂停") : active.waitingOnRetry ? t("等待重试") : active.linkRefusal ? t("等抖音") : active.etaSeconds ? formatEta(active.etaSeconds) : t("估算中")}</b>
         </div>
       </div>
       <a className="dl-more" href={routeHref({ name: "activity" })}>
@@ -141,7 +141,7 @@ function HomeFailedCard({ progress }: { progress: ArchiveProgress }) {
       <p>
         {reason ?? t("通常是网络或抖音临时出错")}
         <br />
-        {t("稍后重试通常就能恢复")}
+        <a href={routeHref({ name: "activity" })}>{t("去下载页查看原因或跳过")}</a>
       </p>
       <div className="row-h end">
         <div className="thumb-stack">
@@ -175,7 +175,7 @@ function ActiveDownload({ progress }: { progress: ArchiveProgress }) {
       <div className="download-head">
         <span className="download-icon">{busy ? <Spinner size={18} /> : <CloudArrowDown size={22} weight="fill" />}</span>
         <div className="download-title">
-          <strong>{paused ? t("已暂停存到 NAS") : t("正在存到 NAS")}</strong>
+          <strong>{paused ? t("已暂停存到 NAS") : active.waitingOnRetry ? t("等待重试") : t("正在存到 NAS")}</strong>
           <small>{labels}</small>
         </div>
         <div className="download-controls">
@@ -225,7 +225,7 @@ function ActiveDownload({ progress }: { progress: ArchiveProgress }) {
         </div>
         <div>
           <dt>{t("预计还要")}</dt>
-          <dd className="num">{paused ? t("已暂停") : active.linkRefusal ? t("等抖音给链接") : active.etaSeconds ? formatEta(active.etaSeconds) : t("估算中…")}</dd>
+          <dd className="num">{paused ? t("已暂停") : active.waitingOnRetry ? "—" : active.linkRefusal ? t("等抖音给链接") : active.etaSeconds ? formatEta(active.etaSeconds) : t("估算中…")}</dd>
         </div>
         <div>
           <dt>{t("排队 / 失败")}</dt>
@@ -242,7 +242,7 @@ function ActiveDownload({ progress }: { progress: ArchiveProgress }) {
           ))}
         </div>
       ) : !paused ? (
-        <p className="download-note">{t("正在准备下一个作品…")}</p>
+        <p className="download-note">{active.waitingOnRetry ? t("剩余作品正在等待重试，可在下方查看重试时间或跳过。") : t("正在准备下一个作品…")}</p>
       ) : null}
 
       {progress.failedTotal ? <FailureList progress={progress} /> : null}
@@ -286,18 +286,24 @@ function FailureList({ progress }: { progress: ArchiveProgress }) {
           <strong>
             <WarningCircle size={16} weight="fill" /> {t("{n} 个作品下载失败", { n: formatInteger(progress.failedTotal) })}
           </strong>
-          <small>{t("已自动重试过几次仍未成功")}</small>
+          <small>{t("全部来源的失败记录，跳过后保留作品信息和已有文件。")}</small>
         </div>
-        <RetryButton count={progress.failedTotal} />
+        <div className="download-failure-actions">
+          {progress.failures.length > 1 && <SkipDownloads ids={progress.failures.map(f => f.remoteId)}
+            label={progress.failedTotal === progress.failures.length ? t("全部跳过") : t("跳过前 {n} 条", { n: progress.failures.length })} />}
+          <RetryButton count={progress.failedTotal} />
+        </div>
       </div>
       <ul>
         {shown.map((failure) => (
           <li key={failure.remoteId}>
-            <span>{failure.description || `@${failure.author}`}</span>
-            <small>
-              @{failure.author}
-              {errorSuffix(failure.errorCode)}
-            </small>
+            <div>
+              <span>{failure.description || `@${failure.author}`}</span>
+              <small>@{failure.author}{errorSuffix(failure.errorCode)}
+                {failure.attempts > 1 && <> · {t("已尝试 {n} 次", { n: failure.attempts })}</>}
+              </small>
+            </div>
+            <SkipDownloads ids={[failure.remoteId]} />
           </li>
         ))}
       </ul>
@@ -308,6 +314,25 @@ function FailureList({ progress }: { progress: ArchiveProgress }) {
       ) : null}
     </div>
   );
+}
+
+export function SkipDownloads({ ids, label = t("跳过") }: { ids: string[]; label?: string }) {
+  const { toast } = useAppData();
+  const [busy, setBusy] = useState(false);
+  async function skip() {
+    if (!window.confirm(t("跳过这 {n} 个下载？保留作品和已有文件，自动同步不再下载。可在作品详情中手动下载。", { n: ids.length }))) return;
+    setBusy(true);
+    try {
+      const { skipped } = await skipDownloads(ids);
+      toast(skipped ? t("已跳过 {n} 个下载", { n: skipped }) : t("任务状态已变化，请刷新后查看"));
+      await refreshArchiveProgress();
+    } catch {
+      toast(t("跳过失败，请稍后再试"));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <button className="btn btn-ghost btn-sm" type="button" disabled={busy} onClick={() => void skip()}>{label}</button>;
 }
 
 function RetryButton({ count, className = "btn btn-primary btn-sm" }: { count: number; className?: string }) {

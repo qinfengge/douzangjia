@@ -8,6 +8,17 @@ from .db import Database
 from .models import Collection, DownloadJob, MediaAsset, MediaProgress, RemoteItem
 from .paths import asset_filename
 from .storage import ObjectStore
+from .topics import caption_topics
+
+# Some list responses have only partial metadata. Keep previously saved
+# topics when a later source provides neither topics nor a tagged caption.
+_METADATA_UPDATE = (
+    "metadata_json=CASE WHEN excluded.metadata_json='{}' THEN items.metadata_json "
+    "WHEN COALESCE(json_array_length(excluded.metadata_json,'$.hashtags'),0)=0 "
+    "AND json_array_length(items.metadata_json,'$.hashtags')>0 "
+    "THEN json_set(excluded.metadata_json,'$.hashtags',json_extract(items.metadata_json,'$.hashtags')) "
+    "ELSE excluded.metadata_json END"
+)
 
 
 class ArchiveRepository:
@@ -65,6 +76,8 @@ class ArchiveRepository:
         metadata: dict[str, Any] | None = None,
     ) -> None:
         now = int(time.time())
+        if not (metadata or {}).get("hashtags") and (topics := caption_topics(description)):
+            metadata = {**(metadata or {}), "hashtags": topics}
         await self.db.execute(
             "INSERT INTO items "
             "(remote_id, author_name, description, item_type, published_at, "
@@ -81,8 +94,7 @@ class ArchiveRepository:
             "statistics_json=CASE WHEN excluded.statistics_json='{}' "
             "THEN items.statistics_json ELSE excluded.statistics_json END, "
             "source_url=COALESCE(excluded.source_url, items.source_url), "
-            "metadata_json=CASE WHEN excluded.metadata_json='{}' "
-            "THEN items.metadata_json ELSE excluded.metadata_json END",
+            + _METADATA_UPDATE,
             (
                 remote_id,
                 author_name,
@@ -138,8 +150,7 @@ class ArchiveRepository:
                     "statistics_json=CASE WHEN excluded.statistics_json='{}' "
                     "THEN items.statistics_json ELSE excluded.statistics_json END, "
                     "source_url=COALESCE(excluded.source_url, items.source_url), "
-                    "metadata_json=CASE WHEN excluded.metadata_json='{}' "
-                    "THEN items.metadata_json ELSE excluded.metadata_json END",
+                    + _METADATA_UPDATE,
                     (
                         item.remote_id,
                         item.author_name,
@@ -155,7 +166,7 @@ class ArchiveRepository:
                         item.source_url,
                         json.dumps(
                             {
-                                "hashtags": list(item.hashtags),
+                                "hashtags": list(item.hashtags) or caption_topics(item.description),
                                 "music": item.music,
                                 "width": item.width,
                                 "height": item.height,

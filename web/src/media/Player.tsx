@@ -403,7 +403,7 @@ export function Player({
 
   // Opening a work that is not saved yet plays it from Douyin and saves it.
   useEffect(() => {
-    if (!item || !canStream(item) || autoSaved.current.has(item.awemeId)) return;
+    if (!item || !canStream(item) || item.local.state === "skipped" || autoSaved.current.has(item.awemeId)) return;
     autoSaved.current.add(item.awemeId);
     setWatching(item.awemeId);
     // "waiting" also means "no download yet", and a queued one may sit behind
@@ -881,7 +881,7 @@ function PlayerSlide({
             {current && streaming ? (
               <span className="player-streaming" role="status">
                 <CloudArrowDown size={14} weight="bold" />
-                {item.local.state === "downloading" ? t("边看边存到 NAS…") : t("从抖音播放，同时存到 NAS")}
+                {item.local.state === "skipped" ? t("仅在线播放 · 已跳过下载") : item.local.state === "downloading" ? t("边看边存到 NAS…") : t("从抖音播放，同时存到 NAS")}
               </span>
             ) : null}
             {current && paused ? (
@@ -1000,7 +1000,7 @@ function DetailPanel({
         {item.douyin?.hashtags.length ? (
           <div className="panel-tags">
             {item.douyin.hashtags.map((tag) => (
-              <button key={tag} type="button" onClick={() => onSearch?.(tag)}>
+              <button key={tag} type="button" onClick={() => (onOpenTag ?? onSearch)?.(tag)}>
                 #{tag}
               </button>
             ))}
@@ -1111,7 +1111,7 @@ function DetailPanel({
             ) : null}
             <div>
               <dt>{t("本地状态")}</dt>
-              <dd>{downloaded ? t("已保存 · {size}", { size: formatBytes(totalBytes) }) : item.local.state === "downloading" ? t("下载中") : item.local.state === "failed" ? t("下载失败") : t("未下载")}</dd>
+              <dd>{downloaded ? t("已保存 · {size}", { size: formatBytes(totalBytes) }) : item.local.state === "downloading" ? t("下载中") : item.local.state === "failed" ? t("下载失败") : item.local.state === "skipped" ? t("已跳过下载") : t("未下载")}</dd>
             </div>
             {technical?.width && technical.height ? (
               <div>

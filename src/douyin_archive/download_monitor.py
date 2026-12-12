@@ -39,9 +39,9 @@ class DownloadMonitor:
         )
         counts = {str(row["status"]): int(row["total"]) for row in status_rows}
         jobs = await self.database.fetchall(
-            columns + "WHERE kind='download' AND status!='completed' ORDER BY "
-            "CASE status WHEN 'running' THEN 0 WHEN 'pending' THEN 1 "
-            "WHEN 'retry' THEN 2 WHEN 'failed' THEN 3 ELSE 4 END, "
+            columns + "WHERE kind='download' AND status NOT IN ('completed','skipped') ORDER BY "
+            "CASE status WHEN 'running' THEN 0 WHEN 'retry' THEN 1 "
+            "WHEN 'pending' THEN 2 WHEN 'failed' THEN 3 ELSE 4 END, "
             "updated_at DESC, id DESC LIMIT ?",
             (counts.get("running", 0) + max(0, limit),),
         )

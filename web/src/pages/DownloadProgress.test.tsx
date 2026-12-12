@@ -13,6 +13,7 @@ vi.mock("../app/api", async (original) => ({
   ...(await original<typeof api>()),
   controlArchiveBatch: vi.fn(),
   retryFailedDownloads: vi.fn(),
+  skipDownloads: vi.fn(),
   fetchArchiveProgress: vi.fn(),
 }));
 
@@ -43,7 +44,7 @@ beforeEach(() => {
   resetArchiveProgress();
   vi.mocked(api.fetchArchiveProgress).mockResolvedValue(active());
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 it("shows overall percent, size, speed and what is downloading now", async () => {
   render(
@@ -57,6 +58,23 @@ it("shows overall percent, size, speed and what is downloading now", async () =>
   expect(screen.getByText("海边日落")).toBeInTheDocument();
   expect(screen.getByText("2 个作品下载失败")).toBeInTheDocument();
   expect(await axeViolations()).toEqual([]);
+});
+
+it("reports backoff instead of an ETA and skips only explicitly displayed failed IDs", async () => {
+  const user = userEvent.setup();
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
+  vi.mocked(api.skipDownloads).mockResolvedValue({ skipped: 2 });
+  const progress = active({ waitingOnRetry: true, current: [], runningItems: 0, etaSeconds: null });
+  progress.failures.push({ ...progress.failures[0], remoteId: "10" });
+  render(<WithAppData value={makeAppData()}><DownloadProgress progress={progress} variant="full" /></WithAppData>);
+  expect(screen.getByText("等待重试")).toBeVisible();
+  expect(screen.queryByText("正在准备下一个作品…")).toBeNull();
+  await user.click(screen.getAllByRole("button", { name: "跳过" })[0]);
+  expect(api.skipDownloads).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "全部跳过" }));
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(api.skipDownloads).toHaveBeenCalledWith(["9", "10"]);
+  await waitFor(() => expect(api.fetchArchiveProgress).toHaveBeenCalled());
 });
 
 it("shows the running batch and the failures side by side on home", async () => {

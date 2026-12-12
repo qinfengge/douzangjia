@@ -13,6 +13,7 @@ from .repositories import JobRepository
 
 JobHandler = Callable[[DownloadJob], Awaitable[None]]
 MEDIA_URL_EXPIRED = "MEDIA_URL_EXPIRED"
+MAX_DOWNLOAD_ATTEMPTS = 5
 
 
 class Worker:
@@ -54,11 +55,14 @@ class Worker:
                     retry_after_seconds=min(3600, 30 * 2**min(job.attempts, 6)),
                 )
         except Exception:  # noqa: BLE001 - one bad job must not terminate the worker
-            await self.jobs.fail(
-                job.id,
-                "DOWNLOAD_FAILED",
-                retry_after_seconds=min(3600, 30 * 2**min(job.attempts, 6)),
-            )
+            # A broken payload or post-processing step can fail forever. Keep
+            # rate limits, storage failures and signed URLs on their own policies.
+            if job.attempts >= MAX_DOWNLOAD_ATTEMPTS:
+                await self.jobs.fail_terminal(job.id, "DOWNLOAD_FAILED")
+            else:
+                await self.jobs.fail(
+                    job.id, "DOWNLOAD_FAILED", retry_after_seconds=30 * 2**job.attempts
+                )
         else:
             await self.jobs.complete(job.id)
         finally:

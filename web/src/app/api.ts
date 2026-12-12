@@ -221,6 +221,7 @@ export type ArchiveProgress = {
     failedItems: number;
     runningItems: number;
     waitingItems: number;
+    waitingOnRetry?: boolean;
     downloadedBytes: number;
     estimatedTotalBytes: number | null;
     speedBps: number;
@@ -347,7 +348,7 @@ export type MetricPoint = {
 };
 
 export type LocalArchiveState = {
-  state: "downloaded" | "downloading" | "waiting" | "retry" | "failed";
+  state: "downloaded" | "downloading" | "waiting" | "retry" | "failed" | "skipped";
   readyAssets: number;
   totalAssets: number;
   downloadedBytes: number;
@@ -752,6 +753,8 @@ export const savePlayback = (remoteId: string, positionMs: number, durationMs: n
 export const archiveSelection = (itemIds: string[]) =>
   request<{ batch: ArchiveBatch; skipped: number }>("/api/archive/selection", { method: "POST", body: JSON.stringify({ itemIds }) });
 export const fetchArchiveProgress = () => request<ArchiveProgress>("/api/archive/progress");
+export const skipDownloads = (itemIds: string[]) =>
+  request<{ skipped: number }>("/api/archive/skip-downloads", { method: "POST", body: JSON.stringify({ itemIds }) });
 export const retryFailedDownloads = () => request<{ retried: number }>("/api/archive/retry-failed", { method: "POST" });
 export type MissingSummary = { missing: number; queued?: number; estimatedBytes: number | null };
 export const fetchMissingSummary = () => request<MissingSummary>("/api/archive/missing");

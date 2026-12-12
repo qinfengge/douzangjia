@@ -99,7 +99,13 @@ class DownloadPolicyService:
                 return await self.jobs.enqueue_unique("download", item_id, payload)
             if existing.status == "completed":
                 return existing
-            if existing.status in {"failed", "cancelled", "paused"}:
+            if existing.status == "skipped" and origin_type != "manual":
+                return None
+            if existing.status == "failed" and origin_type != "manual":
+                # Automatic discovery must not reset an exhausted retry budget.
+                # refresh_links can still revive unavailable URLs on fresh evidence.
+                return existing
+            if existing.status in {"failed", "cancelled", "paused", "skipped"}:
                 await self.db.execute(
                     "UPDATE download_jobs SET payload_json=?, status='pending', "
                     "attempts=0, next_attempt_at=?, claimed_by=NULL, claimed_at=NULL, "

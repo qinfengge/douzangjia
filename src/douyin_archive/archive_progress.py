@@ -65,6 +65,28 @@ class ArchiveProgressService:
             "failedTotal": failures["total"],
         }
 
+    async def skip_downloads(self, item_ids: list[str]) -> int:
+        """Keep items and files, and settle only explicitly selected idle jobs."""
+        marks = ",".join("?" for _ in item_ids)
+        async with self.db.transaction(immediate=True):
+            changed = await self.db.fetchall(
+                "UPDATE download_jobs SET status='skipped', claimed_by=NULL, claimed_at=NULL, "
+                "updated_at=? WHERE kind='download' AND status IN ('retry','failed') "
+                f"AND remote_id IN ({marks}) RETURNING id",
+                (int(self.clock()), *item_ids),
+            )
+            if not changed:
+                return 0
+            job_ids = tuple(row["id"] for row in changed)
+            batches = await self.db.fetchall(
+                "SELECT DISTINCT batch_id FROM archive_batch_items WHERE job_id IN ("
+                + ",".join("?" for _ in job_ids) + ")",
+                job_ids,
+            )
+            for row in batches:
+                await self.batches.refresh_batch(int(row["batch_id"]))
+            return len(changed)
+
     async def retry_failed(self) -> int:
         now = int(self.clock())
         cursor = await self.db.execute(
@@ -107,6 +129,7 @@ class ArchiveProgressService:
             f"WHERE bi.batch_id IN ({placeholders}) GROUP BY bi.item_id",
             tuple(ids),
         )
+        rows = [row for row in rows if row["job_status"] != "skipped"]
         total = len(rows)
         completed = sum(1 for row in rows if row["ready"] or row["job_status"] == "completed")
         failed = sum(
@@ -114,6 +137,8 @@ class ArchiveProgressService:
         )
         running = sum(1 for row in rows if not row["ready"] and row["job_status"] == "running")
         waiting = max(0, total - completed - failed - running)
+        retrying = sum(1 for row in rows if not row["ready"] and row["job_status"] == "retry")
+        waiting_on_retry = retrying > 0 and retrying == waiting and not running
         completed_bytes = sum(int(row["bytes"]) for row in rows if row["ready"])
         downloaded_bytes = sum(int(row["bytes"]) for row in rows)
 
@@ -176,11 +201,12 @@ class ArchiveProgressService:
             "failedItems": failed,
             "runningItems": running,
             "waitingItems": waiting,
+            "waitingOnRetry": waiting_on_retry,
             "downloadedBytes": downloaded_bytes,
             "estimatedTotalBytes": estimated_total,
-            "speedBps": speed_bps,
-            "itemsPerMinute": round(items_per_minute, 2),
-            "etaSeconds": eta_seconds,
+            "speedBps": 0 if waiting_on_retry else speed_bps,
+            "itemsPerMinute": 0 if waiting_on_retry else round(items_per_minute, 2),
+            "etaSeconds": None if waiting_on_retry else eta_seconds,
             "startedAt": started_at,
             "current": await self._current(ids),
         }
